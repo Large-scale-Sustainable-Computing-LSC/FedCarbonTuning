@@ -1,0 +1,110 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flowertune-flexlora"
+version = "2.0.0"
+description = "Federated fine-tuning of foundation models with FlexLoRA using Flower"
+license = "Apache-2.0"
+dependencies = [
+    "flwr>=1.5.0",
+    "transformers>=4.30.0",
+    "peft>=0.5.0",
+    "torch>=2.0.0",
+    "datasets>=2.14.0",
+    "accelerate>=0.20.0",
+    "numpy>=1.24.0",
+    "omegaconf>=2.3.0",
+    "tqdm>=4.65.0",
+    "bitsandbytes>=0.41.0",
+    "evaluate>=0.4.0",
+    "scipy>=1.7.0",
+    "rouge_score>=0.1.2",
+    "pandas>=1.5.0",
+    "fastapi>=0.100.0",
+    "uvicorn>=0.20.0",
+    "pydantic>=2.0.0",
+    "requests>=2.28.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["."]
+
+[tool.flwr.app]
+publisher = "xinyu"
+
+[tool.flwr.app.components]
+serverapp = "flowertune_flexlora.server_app:app"
+clientapp = "flowertune_flexlora.client_app:app"
+
+[tool.flwr.federations]
+default = "local-simulation"  
+
+[tool.flwr.federations.local-simulation]
+options.num-supernodes = 3
+options.backend.client-resources.num-cpus = 18
+options.backend.client-resources.num-gpus = 0.3
+
+[tool.flwr.app.config]
+# Model settings
+model.name = "datajuicer/LLaMA-1B-dj-refine-150B"
+# model.quantization = 8
+model.gradient_checkpointing = true
+model.lora.peft_lora_r = 8
+model.lora.peft_lora_alpha = 16
+# Options: "homo", "random", "heavy_tail", "heavy_tail_strong", "normal", "custom"
+model.lora.distribution = "normal"
+model.baseline = "flexlora"
+# model.lora.target_modules = ["q_proj", "v_proj", "k_proj", "o_proj", "gate_proj", "down_proj", "up_proj"]
+model.lora.target_modules = "q_proj,v_proj,k_proj,o_proj,gate_proj,down_proj,up_proj"
+model.lora.lora_dropout = 0.05
+
+# Custom LoRA rank configuration
+model.lora.custom_config.0 = "Type_3"
+model.lora.custom_config.1 = "Type_3"
+model.lora.custom_config.2 = "Type_3"
+
+# Dataset settings
+# dataset.type = "local"
+# dataset.path = "./data/1613"
+# dataset.train_file_template = "local_training_{}.json"
+# dataset.eval_file_template = "local_eval_{}.json"
+# dataset.test_file_template = "local_test_{}.json"
+dataset.val_set_size = 0
+# dataset.num = 1613
+
+# Training settings
+train.seq_length = 512
+train.learning_rate_max = 1e-6
+train.learning_rate_min = 1e-7
+train.save_every_round = 0
+train.num_epochs = 1
+train.warmup = 0
+train.prompt_template = "alpaca"
+train.train_on_inputs = true
+
+# Training arguments passed to the Transformers Trainer
+train.training_arguments.per_device_train_batch_size = 1
+train.training_arguments.gradient_accumulation_steps = 2
+train.training_arguments.gradient_checkpointing = true
+train.training_arguments.eval_strategy = "no"
+train.training_arguments.optim = "adamw_torch"
+train.training_arguments.logging_steps = 2
+train.training_arguments.group_by_length = false
+train.training_arguments.report_to = "none"
+
+# Federated learning strategy settings
+strategy.fraction_fit = 1.0            # Fraction of clients for training each round
+strategy.fraction_evaluate = 0.0       # No clients for evaluation initially
+
+# Early stopping configuration
+early_stop.enabled = true
+early_stop.patience = 3
+
+# Federated learning settings
+num-server-rounds = 20
+num-clients = 3
+
+api-base-url = "http://localhost:8000"
+carbon-aware-enabled = false
