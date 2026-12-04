@@ -1,0 +1,84 @@
+# FedCarbonTuning
+
+Recovered implementation of carbon-aware federated fine-tuning of foundation models with heterogeneous LoRA ranks, built on [Flower](https://flower.ai/).
+
+## Purpose
+
+This repository continues work on carbon-aware federated fine-tuning: clients adapt LoRA ranks using carbon-intensity signals from a configuration API, train locally, and return updates for server-side aggregation and emission accounting under a fixed power assumption.
+
+## Current development status
+
+| Milestone | Status |
+|-----------|--------|
+| **M0** — recovery and static audit | Accepted as a **static** audit only |
+| Reproduction (runtime / training) | **Not passed** |
+| **M1** — corrective implementation | Not started in the documentation commit |
+
+Preserved recovered baseline commit: `bf0618d606d88de50bca6da6e2f40a0d65218b98`  
+Work branch for audit documentation: `audit/reproduction-baseline`
+
+Syntax check (`python -m py_compile` on project modules) **passed**. Runtime imports, API bring-up, federated simulation, and training validation **have not** been performed for reproduction.
+
+## Recovered implementation (high level)
+
+- `api/` — FastAPI configuration server (carbon intensity, dataset paths, active clients)
+- `flowertune_flexlora/` — Flower client/server apps, LoRA model helpers, aggregation
+- `templates/`, `utils/` — prompt templates and helpers (Alpaca-style lineage; see file attributions)
+
+Default app settings live in `pyproject.toml` (Flower simulation federation, model name, training hyper-parameters, `carbon-aware-enabled`).
+
+### Aggregator naming (important)
+
+The recovered function labeled `flexlora_aggregate` implements **zero-padding factor-averaging** of heterogeneous `lora_A` / `lora_B` factors (pad to max rank, then weighted average).
+
+That procedure **differs** from published FlexLoRA (Bai et al., NeurIPS 2024; [arXiv:2402.11505](https://arxiv.org/abs/2402.11505)), which reconstructs full LoRA updates, averages them, and redistributes via SVD.
+
+Any claim that the recovered aggregator matches an associated manuscript should be treated as **pending formal manuscript verification** against a citable published version. See `docs/audit/`.
+
+## Installation limitations
+
+- Dependencies in `pyproject.toml` use unpinned lower bounds only (no lockfile).
+- A CUDA-capable PyTorch stack is assumed by several code paths (including aggregation on `cuda`).
+- The configuration API expects a local `./config/` tree that is **not** shipped in this recovery.
+- Base model weights (default: `datajuicer/LLaMA-1B-dj-refine-150B`) are downloaded at runtime and are not vendored.
+- `bitsandbytes` and related stacks typically require a supported Python + NVIDIA environment; prefer an environment close to the original experimental stack (documented in audit notes) before attempting runs.
+
+Do not assume `pip install -e .` alone is sufficient for reproduction.
+
+## Missing data and artifacts
+
+Required for API/client startup and not present in the recovered tree:
+
+- Carbon-intensity CSV traces per client under `./config/`
+- Per-client `local_training_*.json`, `local_eval_*.json`, `local_test_*.json` splits
+- Prior experiment logs / figures under `results/`
+
+Do **not** silently substitute alternate datasets or traces. See `docs/audit/missing-artifacts.md`.
+
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| `docs/audit/repository-audit.md` | Static findings, defects, risks |
+| `docs/audit/environment-and-hardware.md` | Environment expectations and audit-host limitations |
+| `docs/audit/missing-artifacts.md` | Missing inputs blocking reproduction |
+| `docs/audit/claim-evidence-map.md` | Claim vs evidence map and acceptance criteria |
+| `CONTRIBUTING.md` | Contributor workflow |
+
+## Maintainers and attribution
+
+**Current development lead / maintainer (continuation):** Adnan Tahir ([@atahir2](https://github.com/atahir2))
+
+**Original implementation authorship** is preserved in Git history and upstream lineage:
+
+- Primary original author: Xinyu Jiang (`xinyujiang0316`)
+- Upstream merge source recorded in history: `https://github.com/xinyujiang0316/flowertune-flexlora`
+- License: Apache-2.0 (`LICENSE`)
+
+This continuation does **not** claim sole original authorship and does **not** imply endorsement by the original author.
+
+Third-party snippets retain their existing notices (for example, streaming helpers attributed in `utils/callbacks.py`).
+
+## Citation and results
+
+Quantitative emission-reduction or ROUGE claims from associated manuscripts are **unverified** in this repository until missing artifacts are restored and runtime reproduction passes. Do not treat M0 as experimental validation.

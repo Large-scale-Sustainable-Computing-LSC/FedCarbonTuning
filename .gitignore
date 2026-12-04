@@ -1,0 +1,96 @@
+# Bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.env/
+.env.*
+!.env.example
+
+# Packaging / build
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets and local credentials (never commit)
+*.pem
+*.key
+secrets/
+credentials.json
+.hf_token
+.huggingface/
+wandb/
+
+# Local working notes (keep deliberate docs under docs/)
+notes/
+scratch/
+tmp/
+temp/
+*.local.md
+docs_audit_tmp*
+
+# Datasets, carbon traces, and config payloads (large / possibly restricted)
+# Preserve small intentional fixtures under tests/fixtures/ if added later.
+config/*
+!config/.gitkeep
+data/
+datasets/
+traces/
+*.csv
+!tests/fixtures/**/*.csv
+
+# Model weights and tokenizer caches
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.gguf
+models/
+checkpoints/
+.cache/huggingface/
+**/adapter_model.bin
+
+# Training / evaluation run outputs
+results/
+outputs/
+runs/
+logs/
+wandb/
+mlruns/
+lightning_logs/
+*.log
+
+# Flower / experiment local state
+.flwr/
+flwr_outputs/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Local environment pin dumps (commit deliberate lockfiles explicitly if desired)
+# Uncomment to ignore accidental dumps:
+# environment-local.yml
