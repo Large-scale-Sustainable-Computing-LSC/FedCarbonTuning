@@ -37,7 +37,12 @@ from api.trace_validation import (
     lookup_intensity_exact,
     validate_carbon_dataframe,
 )
-from flowertune_flexlora.time_clock import UtcClock, WallUtcClock, parse_utc_timestamp
+from flowertune_flexlora.time_clock import (
+    UtcClock,
+    WallUtcClock,
+    floor_to_utc_hour,
+    parse_utc_timestamp,
+)
 
 
 class CarbonIntensityResponse(BaseModel):
@@ -325,9 +330,20 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(e))
 
     @app.get("/client/{client_id}/config", response_model=ClientConfiguration)
-    async def get_client_config(client_id: int):
+    async def get_client_config(client_id: int, timestamp: Optional[str] = None):
+        """Return client config at an explicit UTC experiment timestamp.
+
+        When ``timestamp`` is omitted, the API manager clock is used (wall by
+        default for live operation). Clients with a controlled/fixed clock must
+        pass their experiment hour explicitly so config, ranks, and emissions
+        share one carbon-trace timestamp.
+        """
         try:
-            current_time = manager.clock.format_hour()
+            current_time = timestamp or manager.clock.format_hour()
+            # Normalise via parse to keep hour flooring consistent
+            current_time = floor_to_utc_hour(parse_utc_timestamp(current_time)).strftime(
+                "%Y-%m-%dT%H:00:00+00:00"
+            )
             carbon_intensity = manager.get_carbon_intensity(client_id, current_time)
             region = manager.get_region(client_id)
             dataset_paths = manager.get_dataset_paths(client_id)
@@ -337,6 +353,9 @@ def create_app(
                     "region": region,
                     "carbon_intensity": carbon_intensity,
                     "timestamp": current_time,
+                    "intensity_meaning": (
+                        "grid_carbon_intensity_g_per_kWh_at_experiment_timestamp"
+                    ),
                 },
                 dataset_config={
                     "training_path": dataset_paths.training_path,
@@ -344,6 +363,8 @@ def create_app(
                     "test_path": dataset_paths.test_path,
                 },
             )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Internal server error: {e}")
 

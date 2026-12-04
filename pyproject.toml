@@ -8,7 +8,10 @@ version = "2.0.0"
 description = "Federated fine-tuning of foundation models with FlexLoRA using Flower"
 license = "Apache-2.0"
 dependencies = [
-    "flwr>=1.5.0,<1.20",
+    # Context/ClientApp + node_config['partition-id'] need Flower >=1.10.
+    # Floor 1.32.0 matches the M1A helper-test stack (1.32.1). Upper bound <2
+    # allows newer 1.x; isolated review install resolved 1.45.0 and imported apps.
+    "flwr>=1.32.0,<2",
     "transformers>=4.30.0",
     "peft>=0.5.0",
     "torch>=2.0.0",
@@ -17,7 +20,6 @@ dependencies = [
     "numpy>=1.24.0",
     "omegaconf>=2.3.0",
     "tqdm>=4.65.0",
-    "bitsandbytes>=0.41.0",
     "evaluate>=0.4.0",
     "scipy>=1.7.0",
     "rouge_score>=0.1.2",
@@ -29,6 +31,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Quantization / CUDA-only stack (not required for CPU unit tests or imports)
+cuda = [
+    "bitsandbytes>=0.41.0",
+]
 # Lightweight M1A unit-test stack (does not validate full training environment)
 dev = [
     "pytest>=7.4.0",

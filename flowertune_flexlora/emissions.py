@@ -11,9 +11,10 @@ Physical duration is measured independently of carbon-trace timestamps.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Callable, Dict, List, Optional
 
 from flowertune_flexlora.time_clock import UtcClock, ensure_utc, floor_to_utc_hour
@@ -66,13 +67,23 @@ class EmissionsResult:
         return payload
 
 
+def require_finite_nonnegative(value: float, name: str) -> float:
+    """Require a finite float that is >= 0."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise EmissionsAccountingError(f"{name} must be a finite number") from exc
+    if not math.isfinite(number) or number < 0:
+        raise EmissionsAccountingError(
+            f"{name} must be finite and nonnegative (got {value!r})"
+        )
+    return number
+
+
 def energy_kwh(power_w: float, duration_seconds: float) -> float:
     """``energy_kWh = power_W * duration_seconds / 3_600_000``."""
-    if power_w < 0 or duration_seconds < 0:
-        raise EmissionsAccountingError(
-            f"power_W and duration_seconds must be nonnegative "
-            f"(got {power_w}, {duration_seconds})"
-        )
+    power_w = require_finite_nonnegative(power_w, "power_W")
+    duration_seconds = require_finite_nonnegative(duration_seconds, "duration_seconds")
     return power_w * duration_seconds / 3_600_000.0
 
 
@@ -88,10 +99,8 @@ def integrate_fixed_power_emissions(
     forward on the trace timeline (not wall-clock waiting).
     """
     start_utc = ensure_utc(start_utc)
-    if duration_seconds < 0:
-        raise EmissionsAccountingError("duration_seconds must be nonnegative")
-    if power_w < 0:
-        raise EmissionsAccountingError("assumed_power_W must be nonnegative")
+    duration_seconds = require_finite_nonnegative(duration_seconds, "duration_seconds")
+    power_w = require_finite_nonnegative(power_w, "assumed_power_W")
 
     end_utc = start_utc + timedelta(seconds=duration_seconds)
     total_energy = energy_kwh(power_w, duration_seconds)
@@ -107,8 +116,13 @@ def integrate_fixed_power_emissions(
         seg_seconds = (segment_end - cursor).total_seconds()
         if seg_seconds <= 0:
             break
-        intensity = float(intensity_lookup(hour_start))
-        if not _finite_nonnegative(intensity):
+        try:
+            intensity = float(intensity_lookup(hour_start))
+        except Exception as exc:
+            raise EmissionsAccountingError(
+                f"Intensity lookup failed at {hour_start.isoformat()}: {exc}"
+            ) from exc
+        if not math.isfinite(intensity) or intensity < 0:
             raise EmissionsAccountingError(
                 f"Invalid carbon intensity {intensity} at {hour_start.isoformat()}"
             )
@@ -139,10 +153,6 @@ def integrate_fixed_power_emissions(
     )
 
 
-def _finite_nonnegative(value: float) -> bool:
-    return value == value and value not in (float("inf"), float("-inf")) and value >= 0.0
-
-
 class FixedPowerEmissionTracker:
     """Context-style tracker with exception-safe cleanup.
 
@@ -160,7 +170,9 @@ class FixedPowerEmissionTracker:
     ):
         self.clock = clock
         self.intensity_lookup = intensity_lookup
-        self.assumed_power_w = float(assumed_power_w)
+        self.assumed_power_w = require_finite_nonnegative(
+            assumed_power_w, "assumed_power_W"
+        )
         self.enabled = enabled
         self._mono_start: Optional[float] = None
         self._trace_start: Optional[datetime] = None
@@ -181,6 +193,7 @@ class FixedPowerEmissionTracker:
 
         If ``success`` is False or the tracker was not active, clears state and
         returns None (does not record a completed client-round).
+        Intensity-lookup or validation failures clear any stale success result.
         """
         if not self._active or self._mono_start is None or self._trace_start is None:
             self.clear_active()
@@ -191,12 +204,16 @@ class FixedPowerEmissionTracker:
         if not success:
             self.last_result = None
             return None
-        result = integrate_fixed_power_emissions(
-            trace_start,
-            duration,
-            self.assumed_power_w,
-            self.intensity_lookup,
-        )
+        try:
+            result = integrate_fixed_power_emissions(
+                trace_start,
+                duration,
+                self.assumed_power_w,
+                self.intensity_lookup,
+            )
+        except Exception:
+            self.last_result = None
+            raise
         self.last_result = result
         return result
 

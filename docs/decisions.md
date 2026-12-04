@@ -20,8 +20,8 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Use Flower `node_config['partition-id']` (or explicit `client-id`); reject PID-modulo and refuse silent remapping when `num-partitions ≠ num-clients`. |
-| **Reason** | PID-modulo is unstable and breaks region/data binding. |
+| **Decision** | Use Flower `node_config['partition-id']` (or explicit `client-id` / `client_id`); reject PID-modulo, fractional values, booleans, and conflicting aliases; refuse silent remapping when `num-partitions ≠ num-clients` on all identity paths. Explicit partition overrides remain deliberate and documented. |
+| **Reason** | PID-modulo is unstable and breaks region/data binding; weak parsing accepted unsafe identities. |
 | **Original behaviour** | `os.getpid() % num_clients` (defect). |
 | **Historical reproduction** | Requires stable ids matching intended region tables. |
 | **Corrected experiments** | Same stable mapping; document deployment `client-id` overrides. |
@@ -31,8 +31,8 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Injectable UTC clock (`wall` / `fixed`). Compare full UTC hour boundaries (date + hour). Keep physical duration, carbon-trace timestamp, and future simulated schedule as separate quantities. |
-| **Reason** | Mixed local/UTC clocks corrupted carbon lookups; a clock helper alone must not be marketed as experiment reproduction. |
+| **Decision** | Injectable UTC clock (`wall` / `fixed`). Compare full UTC hour boundaries (date + hour). Keep physical duration, carbon-trace timestamp, and future simulated schedule as separate quantities. Config, rank queries, and emissions lookups share one **experiment timestamp** from the client clock (passed explicitly to the config API); wall clock remains the default for normal live operation. |
+| **Reason** | Mixed local/UTC clocks corrupted carbon lookups; API-manager wall clock independent of a fixed client clock broke historical fixture runs. |
 | **Original behaviour** | Mixed `datetime.now()` / UTC / local `fromtimestamp`. |
 | **Historical reproduction assumptions** | Jiang write-ups cite a July 2024 fixed anchor; recovered code did not implement it. Thesis uses virtual advance `1h + max deferral` from a January 2024 anchor — **not** implemented in M1A. |
 | **Corrected experiments** | Explicit protocol cards for reactive replay vs thesis virtual time vs corrected schedules. |
@@ -42,7 +42,7 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Default `fixed_power_estimate` at 100 W; expose duration, power, energy, emissions; integrate across UTC hours; clear tracker on failure without recording a completed round. Boundary: client `fit` train + local eval; exclude server/communication/idle. |
+| **Decision** | Default `fixed_power_estimate` at 100 W; expose duration, power, energy, emissions; integrate across UTC hours; require finite nonnegative power/duration; clear tracker on failure or intensity-lookup exception without leaving a stale successful result. Boundary: client `fit` train + local eval; exclude server/communication/idle. |
 | **Reason** | Matches standardised fixed-power intent while making assumptions and failures explicit. |
 | **Original behaviour** | Fixed 100 W with wall-clock segments; weak failure hygiene. |
 | **Historical reproduction** | Jiang-style runtime window vs thesis standardised `T=0.2366 h` must not be conflated. |
@@ -64,8 +64,8 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Preserve original relative-quantile / tertile / average rank assignment for the reactive path. |
-| **Reason** | M1A is runtime foundation only; scientific policy changes need separate review. |
+| **Decision** | Preserve original relative-quantile / tertile / average rank assignment for the reactive path. Round metrics report the rank actually used for the returned update (`current_rank_type`); startup config rank/CI are separate labelled fields. |
+| **Reason** | M1A is runtime foundation only; scientific policy changes need separate review. Overwriting round rank with startup config corrupted metrics. |
 | **Original behaviour** | Relative ranks from current intensities across clients. |
 | **Historical reproduction** | Must match that relative rule for Jiang-style runs. |
 | **Corrected experiments** | May add fixed absolute thresholds (thesis) or pre-period-fitted thresholds — separately named. |
@@ -86,3 +86,12 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Decision** | Do not reimplement thesis deferral/WMA/virtual time under the label “thesis reproduction” until Max’s source (or authorised logs+configs) is recovered; reconstruct only if explicitly labelled. |
 | **Reason** | Avoid silent substitution and false fidelity claims. |
 | **Unresolved** | Recovery channel and exact code revision SHA. |
+
+## D9 — Flower dependency range (M1A review correction)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Declare `flwr>=1.32.0,<2`. Application requirement is ClientApp/Context + `partition-id` (available since ~1.10); floor raised to **1.32.0** to match the helper-test stack already exercised at **1.32.1**. Upper bound keeps the 1.x line. |
+| **Evidence** | Isolated `pip install -e ".[dev]"` resolved **flwr 1.45.0**; `pip check` OK; `client_app`/`server_app` imported without model downloads; helper suite **47 passed** on both 1.32.1 and 1.45.0. |
+| **Not claimed** | Full Flower simulation training, GPU validation, or pin-equivalence of every transitive dependency across hosts. |
+| **Unresolved** | Whether paper runs should later pin an exact Flower wheel for bit-reproducible environments. |

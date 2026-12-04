@@ -127,7 +127,7 @@ class CarbonAwareRankManager:
 
     def get_current_carbon_data(self) -> Dict[int, float]:
         try:
-            timestamp = self.api_client.clock.format_hour()
+            timestamp = self.api_client.experiment_timestamp()
             response = self.api_client.session.get(
                 f"{self.api_client.api_base_url}/carbon/all/{timestamp}"
             )
@@ -217,14 +217,35 @@ class ConfigAPIClient:
             print(f"Handler: Error fetching active client count: {e}")
             raise RuntimeError(f"Handler: Cannot determine number of clients from API: {e}")
 
-    def get_client_config(self, client_id: int) -> ClientConfig:
+    def experiment_timestamp(self, at: Optional[datetime] = None) -> str:
+        """UTC hour string used for config, rank, and emissions lookups."""
+        if at is None:
+            return self.clock.format_hour()
+        return self.clock.format_hour(at)
+
+    def get_client_config(
+        self,
+        client_id: int,
+        timestamp: Optional[str] = None,
+    ) -> ClientConfig:
+        """Fetch config at an explicit experiment timestamp (client clock).
+
+        Passes ``timestamp`` to the API so the server does not independently
+        sample its own wall clock when the client uses a fixed/historical clock.
+        Omitting ``timestamp`` defaults to this client's clock hour (wall in
+        normal live operation).
+        """
         try:
-            response = self.session.get(f"{self.api_base_url}/client/{client_id}/config")
+            ts = timestamp or self.experiment_timestamp()
+            response = self.session.get(
+                f"{self.api_base_url}/client/{client_id}/config",
+                params={"timestamp": ts},
+            )
             response.raise_for_status()
             data = response.json()
             if self.carbon_aware_enabled:
-                return self._create_carbon_aware_config(client_id, data)
-            return self._create_traditional_config(client_id, data)
+                return self._create_carbon_aware_config(client_id, data, ts)
+            return self._create_traditional_config(client_id, data, ts)
         except requests.RequestException as e:
             print(f"Handler: Error fetching client config for {client_id}: {e}")
             raise RuntimeError(f"Handler: API call failed for client {client_id} config: {e}")
@@ -232,11 +253,14 @@ class ConfigAPIClient:
             print(f"Handler: Invalid config format for client {client_id}: {e}")
             raise RuntimeError(f"Handler: Invalid API response format for client {client_id}: {e}")
 
-    def _create_carbon_aware_config(self, client_id: int, data: dict) -> ClientConfig:
+    def _create_carbon_aware_config(
+        self, client_id: int, data: dict, timestamp: str
+    ) -> ClientConfig:
         if not self.rank_manager:
             raise RuntimeError("Handler: Rank manager required for carbon-aware mode")
         current_rank_type = self.rank_manager.state.current_rank_assignments.get(client_id, "Type_0")
         rank_config = self.rank_manager.get_rank_config_for_client(client_id)
+        stamp = data["carbon_config"].get("timestamp", timestamp)
         config = ClientConfig(
             client_id=client_id,
             carbon_intensity=data["carbon_config"]["carbon_intensity"],
@@ -245,16 +269,19 @@ class ConfigAPIClient:
             measurement_enabled=data["carbon_config"].get("measurement_enabled", True),
             current_rank_type=current_rank_type,
             rank_config=rank_config,
-            last_hour_update=self.clock.format_hour(),
+            last_hour_update=stamp,
         )
         print(
             f"Handler: Carbon-aware config for client {client_id}: "
             f"region={config.region}, carbon_intensity={config.carbon_intensity}, "
-            f"rank_type={config.current_rank_type}"
+            f"timestamp={stamp}, rank_type={config.current_rank_type}"
         )
         return config
 
-    def _create_traditional_config(self, client_id: int, data: dict) -> ClientConfig:
+    def _create_traditional_config(
+        self, client_id: int, data: dict, timestamp: str
+    ) -> ClientConfig:
+        stamp = data["carbon_config"].get("timestamp", timestamp)
         config = ClientConfig(
             client_id=client_id,
             carbon_intensity=data["carbon_config"]["carbon_intensity"],
@@ -263,20 +290,18 @@ class ConfigAPIClient:
             measurement_enabled=data["carbon_config"].get("measurement_enabled", True),
             current_rank_type="Undefined",
             rank_config=None,
-            last_hour_update=self.clock.format_hour(),
+            last_hour_update=stamp,
         )
         print(
             f"Handler: Traditional config for client {client_id}: "
-            f"region={config.region}, carbon_intensity={config.carbon_intensity}"
+            f"region={config.region}, carbon_intensity={config.carbon_intensity}, "
+            f"timestamp={stamp}"
         )
         return config
 
     def get_carbon_intensity(self, client_id: int, at: Optional[datetime] = None) -> float:
         try:
-            if at is None:
-                timestamp = self.clock.format_hour()
-            else:
-                timestamp = self.clock.format_hour(at)
+            timestamp = self.experiment_timestamp(at)
             response = self.session.get(
                 f"{self.api_base_url}/client/{client_id}/carbon/{timestamp}"
             )
@@ -379,6 +404,10 @@ class CarbonEmissionCalculator:
                 f"estimated_emissions_kg={result.estimated_emissions_kg:.6f}"
             )
             return result.estimated_emissions_kg
+        except Exception:
+            # Intensity lookup / validation failures must not leave a stale success.
+            self.last_result = None
+            raise
         finally:
             self._tracker = None
 
@@ -413,16 +442,28 @@ def create_client_summary(
     emissions: Optional[float] = None,
     emissions_result: Optional[EmissionsResult] = None,
 ) -> Dict[str, Any]:
+    """Summarise *initial/config* metadata only.
+
+    Does **not** set ``current_rank_type`` (round rank must be supplied by the
+    caller for the update actually returned). Startup carbon intensity is labelled
+    with its experiment timestamp and must not be read as round-current CI.
+    """
     summary = {
         "client_id": config.client_id,
         "region": config.region,
-        "carbon_intensity_g_co2_kwh": config.carbon_intensity,
-        "current_rank_type": config.current_rank_type,
+        "initial_config_rank_type": config.current_rank_type,
+        "config_carbon_intensity_g_co2_kwh": config.carbon_intensity,
+        "config_carbon_intensity_timestamp_utc": config.last_hour_update,
+        "config_carbon_intensity_meaning": (
+            "grid_intensity_at_config_fetch_experiment_timestamp_not_necessarily_round_training_CI"
+        ),
         "accounting_mode": "fixed_power_estimate",
     }
     if emissions_result is not None:
         summary.update(emissions_result.as_metrics())
         summary["accounting_boundary"] = emissions_result.accounting_boundary
+        summary["round_carbon_trace_start_utc"] = emissions_result.carbon_trace_start_utc
+        summary["round_carbon_trace_end_utc"] = emissions_result.carbon_trace_end_utc
     elif emissions is not None:
         summary["emissions_kg_co2"] = emissions
         summary["emissions_g_co2"] = emissions * 1000
