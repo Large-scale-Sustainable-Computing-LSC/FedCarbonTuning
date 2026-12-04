@@ -26,9 +26,12 @@ from flowertune_flexlora.models import (
 from flowertune_flexlora.aggregation import (
     extract_param_info,
     fedavg_aggregate,
-    flexlora_aggregate,
-    weighted_average
+    padded_factor_avg,
+    resolve_aggregation_method,
+    weighted_average,
 )
+from flowertune_flexlora.reproducibility import resolve_seed, seed_all
+from flowertune_flexlora.time_clock import build_clock_from_config
 
 
 class EarlyStoppingManager:
@@ -334,14 +337,14 @@ class LoRAStrategy(FedAvg):
             for client, fit_res in results
         ]
 
-        print(f"Server: Aggregating with {self.aggregation_method} method")
+        method = resolve_aggregation_method(self.aggregation_method)
+        print(f"Server: Aggregating with {method} method (configured={self.aggregation_method})")
 
-        if self.aggregation_method == "fedavg":
+        if method == "fedavg":
             return fedavg_aggregate(fit_results)
-        elif self.aggregation_method == "flexlora":
-            return flexlora_aggregate(fit_results, self.param_info)
-        else:
-            raise ValueError(f"Server: Unknown aggregation method: {self.aggregation_method}")
+        if method == "padded_factor_avg":
+            return padded_factor_avg(fit_results, self.param_info)
+        raise ValueError(f"Server: Unknown aggregation method: {self.aggregation_method}")
     
     def _aggregate_client_metrics(self, results: List[Tuple[ClientProxy, FitRes]], 
                                  aggregated_metrics: Dict[str, Scalar]):
@@ -427,10 +430,14 @@ def setup_client_configs(cfg: DictConfig, num_clients: int, carbon_aware_enabled
         else:
             raise ValueError("Server: Custom distribution requires model.lora.custom_config to be specified")
     
+    seed = None
+    if hasattr(cfg, "runtime") and cfg.runtime is not None:
+        seed = cfg.runtime.get("seed", None)
     return generate_client_lora_configs(
         num_clients,
         cfg.model.lora.distribution,
-        custom_config=custom_config
+        custom_config=custom_config,
+        seed=seed,
     )
 
 
@@ -453,8 +460,19 @@ def server_fn(context: Context) -> ServerAppComponents:
     
     print(f"Server: Running with {num_rounds} rounds, {num_clients} clients, "
           f"API base URL: {api_base_url}, Carbon-aware: {carbon_aware_enabled}")
-    
+
     cfg = DictConfig(replace_keys(unflatten_dict(context.run_config)))
+    seed = resolve_seed(context.run_config)
+    seed_info = seed_all(seed)
+    print(f"Server: Seeding applied: {seed_info}")
+    # Clock is constructed for explicit historical/fixed modes; server does not
+    # claim this reproduces Jiang or thesis timelines by itself.
+    _ = build_clock_from_config(dict(context.run_config))
+    if not hasattr(cfg, "runtime") or cfg.runtime is None:
+        from omegaconf import OmegaConf
+        cfg = OmegaConf.merge(cfg, {"runtime": {"seed": seed}})
+    else:
+        cfg.runtime.seed = seed
 
     initialize_api_integration(api_base_url, num_clients)
 
@@ -477,11 +495,14 @@ def server_fn(context: Context) -> ServerAppComponents:
     )
     init_parameters = ndarrays_to_parameters(get_parameters(init_model))
 
-    # Determine aggregation method
+    # Determine aggregation method (flexlora is a deprecated alias)
     aggregation_method = cfg.model.baseline
+    resolved_method = resolve_aggregation_method(aggregation_method)
 
-    # Extract parameter info for lora aggregation
-    param_info = extract_param_info(init_model) if aggregation_method == "flexlora" else None
+    # Extract parameter info for padded factor aggregation
+    param_info = (
+        extract_param_info(init_model) if resolved_method == "padded_factor_avg" else None
+    )
 
     # Setup model saving if enabled
     model_saver = None

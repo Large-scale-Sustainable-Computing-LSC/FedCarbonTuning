@@ -8,7 +8,7 @@ version = "2.0.0"
 description = "Federated fine-tuning of foundation models with FlexLoRA using Flower"
 license = "Apache-2.0"
 dependencies = [
-    "flwr>=1.5.0",
+    "flwr>=1.5.0,<1.20",
     "transformers>=4.30.0",
     "peft>=0.5.0",
     "torch>=2.0.0",
@@ -28,8 +28,19 @@ dependencies = [
     "requests>=2.28.0",
 ]
 
+[project.optional-dependencies]
+# Lightweight M1A unit-test stack (does not validate full training environment)
+dev = [
+    "pytest>=7.4.0",
+    "httpx>=0.24.0",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["."]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.flwr.app]
 publisher = "xinyu"
@@ -55,6 +66,7 @@ model.lora.peft_lora_r = 8
 model.lora.peft_lora_alpha = 16
 # Options: "homo", "random", "heavy_tail", "heavy_tail_strong", "normal", "custom"
 model.lora.distribution = "normal"
+# Prefer padded_factor_avg. flexlora remains a deprecated alias for the same method.
 model.baseline = "flexlora"
 # model.lora.target_modules = ["q_proj", "v_proj", "k_proj", "o_proj", "gate_proj", "down_proj", "up_proj"]
 model.lora.target_modules = "q_proj,v_proj,k_proj,o_proj,gate_proj,down_proj,up_proj"
@@ -108,3 +120,9 @@ num-clients = 3
 
 api-base-url = "http://localhost:8000"
 carbon-aware-enabled = false
+
+# Runtime foundation (M1A): seeding + clock mode. fixed mode requires an ISO UTC stamp.
+runtime.seed = 42
+runtime.clock_mode = "wall"
+# runtime.fixed_utc_timestamp = "2024-07-10T18:00:00+00:00"
+runtime.assumed-power-w = 100.0

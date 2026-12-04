@@ -10,14 +10,16 @@ This repository continues work on carbon-aware federated fine-tuning: clients ad
 
 | Milestone | Status |
 |-----------|--------|
-| **M0** — recovery and static audit | Accepted as a **static** audit only |
-| Reproduction (runtime / training) | **Not passed** |
-| **M1** — corrective implementation | Not started in the documentation commit |
+| **M0** — recovery and static audit | Accepted (`a2bd703` docs on `audit/reproduction-baseline`) |
+| **M1A** — reactive runtime foundations | Implemented on `fix/m1a-runtime-foundation` (unit-tested; **not** full training validation) |
+| Reproduction (full training / paper assets) | **Not passed** — original experiment artifacts still missing |
+| Thesis virtual-time reproduction | **Blocked** — missing Max Luttikhuizen source/assets |
+| Corrected integrated-paper experiments | Planned (later) |
 
 Preserved recovered baseline commit: `bf0618d606d88de50bca6da6e2f40a0d65218b98`  
-Work branch for audit documentation: `audit/reproduction-baseline`
+M0 documentation commit: `a2bd703b57718f16c0a61fffecaecaf64f0b974a`
 
-Syntax check (`python -m py_compile` on project modules) **passed**. Runtime imports, API bring-up, federated simulation, and training validation **have not** been performed for reproduction.
+M1A unit tests exercise runtime foundations with **synthetic fixtures only**. They do **not** validate a full training environment or reproduce historical experiments.
 
 ## Recovered implementation (high level)
 
@@ -29,11 +31,11 @@ Default app settings live in `pyproject.toml` (Flower simulation federation, mod
 
 ### Aggregator naming (important)
 
-The recovered function labeled `flexlora_aggregate` implements **zero-padding factor-averaging** of heterogeneous `lora_A` / `lora_B` factors (pad to max rank, then weighted average).
+The production method is **`padded_factor_avg`**: zero-padding factor-averaging of heterogeneous `lora_A` / `lora_B` factors (pad to max rank, then weighted average). Configuration key `flexlora` remains a **deprecated alias** for that same method only.
 
 That procedure **differs** from published FlexLoRA (Bai et al., NeurIPS 2024; [arXiv:2402.11505](https://arxiv.org/abs/2402.11505)), which reconstructs full LoRA updates, averages them, and redistributes via SVD.
 
-Any claim that the recovered aggregator matches an associated manuscript should be treated as **pending formal manuscript verification** against a citable published version. See `docs/audit/`.
+Any claim that the recovered aggregator matches an associated manuscript should be treated as **pending formal manuscript verification** against a citable published version. See `docs/audit/` and `docs/plan/`.
 
 ## Installation limitations
 

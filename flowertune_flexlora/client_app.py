@@ -29,6 +29,9 @@ from flowertune_flexlora.models import (
     get_parameters,
     modify_lora_layers,
 )
+from flowertune_flexlora.client_identity import resolve_client_id
+from flowertune_flexlora.time_clock import build_clock_from_config
+from flowertune_flexlora.reproducibility import dataset_shuffle_seed, resolve_seed, seed_all
 from utils.prompter import Prompter
 from api.api_client_integration import (
     ConfigAPIClient,
@@ -54,6 +57,9 @@ class LoRAClient(NumPyClient):
         num_clients: int,
         api_base_url: str = "http://localhost:8000",
         carbon_aware_enabled: bool = False,
+        clock=None,
+        seed: int = 42,
+        assumed_power_w: float = 100.0,
     ):
         self.client_id = client_id
         self.device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -64,6 +70,9 @@ class LoRAClient(NumPyClient):
         self.num_clients = num_clients
         self.api_base_url = api_base_url
         self.carbon_aware_enabled = carbon_aware_enabled
+        self.clock = clock
+        self.seed = seed
+        self.assumed_power_w = assumed_power_w
 
         # Initialize API client
         self._initialize_api_client()
@@ -83,26 +92,39 @@ class LoRAClient(NumPyClient):
     def _initialize_api_client(self):
         """Initialize API client and get configuration - required for operation."""
         try:
-            self.api_client = ConfigAPIClient(self.api_base_url, self.carbon_aware_enabled)
+            self.api_client = ConfigAPIClient(
+                self.api_base_url,
+                self.carbon_aware_enabled,
+                clock=self.clock,
+            )
             print(f"Client: Client {self.client_id}: API client initialized")
 
             # Get client configuration
             self.client_config = self.api_client.get_client_config(self.client_id)
             print(f"Client: Client {self.client_id}: Retrieved client configuration from API")
 
+            if self.client_config.region is None:
+                raise RuntimeError(
+                    f"Client {self.client_id}: region mapping missing; refusing silent substitution"
+                )
+
             if self.carbon_aware_enabled and self.client_config:
                 # Carbon-aware mode: use API-provided rank config
                 self.current_rank_config = self.client_config.rank_config
                 print(f"Client: Client {self.client_id}: Carbon-aware initial rank: {self.client_config.current_rank_type}")
-            
-            # Initialize carbon tracking (required for both modes)
-            self.carbon_tracker = CarbonEmissionCalculator(self.client_id, self.api_client)
+
+            # Initialize carbon tracking (fixed_power_estimate)
+            self.carbon_tracker = CarbonEmissionCalculator(
+                self.client_id,
+                self.api_client,
+                assumed_power_w=self.assumed_power_w,
+            )
             print(f"Client: Client {self.client_id}: Carbon tracking initialized")
-        
+
         except Exception as e:
             print(f"Client: Client {self.client_id}: API client initialization failed: {e}")
             raise
-    
+
     def _prepare_datasets(self):
         """Prepare datasets using API configuration."""
         if not self.api_client or not self.client_config:
@@ -110,16 +132,17 @@ class LoRAClient(NumPyClient):
 
         try:
             dataset_paths = self.api_client.get_dataset_paths(self.client_id)
-            
+
             api_dataset_cfg = {
                 "training_path": dataset_paths["training_path"],
-                "eval_path": dataset_paths["eval_path"], 
+                "eval_path": dataset_paths["eval_path"],
                 "test_path": dataset_paths["test_path"],
                 "val_set_size": self.dataset_cfg.get("val_set_size", 0),
                 "cutoff_len": self.train_cfg.get("seq_length", 512),
-                "train_on_inputs": self.train_cfg.get("train_on_inputs", True)
+                "train_on_inputs": self.train_cfg.get("train_on_inputs", True),
+                "shuffle_seed": dataset_shuffle_seed(self.seed, self.client_id),
             }
-            
+
             print(f"Client: Client {self.client_id}: Using API dataset configuration")
             print(f"Client: Client {self.client_id}: Training path: {dataset_paths['training_path']}")
             print(f"Client: Client {self.client_id}: Eval path: {dataset_paths['eval_path']}")
@@ -130,7 +153,7 @@ class LoRAClient(NumPyClient):
             )
 
             print(f"Client: Client {self.client_id}: Datasets prepared successfully")
-            
+
         except Exception as e:
             print(f"Client: Client {self.client_id}: Failed to prepare datasets from API: {e}")
             raise RuntimeError(f"Client {self.client_id}: Dataset preparation failed - API required") from e
@@ -288,101 +311,109 @@ class LoRAClient(NumPyClient):
         if len(parameters) > 0:
             set_parameters(self.model, parameters)
             self._cleanup_memory()
-        
+
         # Start carbon tracking before intensive computation
+        # Boundary: includes train + local eval; excludes server/communication/idle.
         if self.carbon_tracker:
             self.carbon_tracker.start_tracking()
 
-        # Calculate learning rate with cosine annealing
-        learning_rate = cosine_annealing(
-            self.current_round,
-            self.num_rounds,
-            self.train_cfg.learning_rate_max,
-            self.train_cfg.learning_rate_min,
-        )
-
-        # Configure training arguments
-        training_args = transformers.TrainingArguments(
-            per_device_train_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
-            per_device_eval_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
-            gradient_accumulation_steps=self.train_cfg.training_arguments.gradient_accumulation_steps,
-            warmup_steps=self.train_cfg.warmup,
-            num_train_epochs=self.train_cfg.num_epochs,
-            learning_rate=learning_rate,
-            fp16=False,
-            logging_steps=self.train_cfg.training_arguments.logging_steps,
-            optim=self.train_cfg.training_arguments.optim,
-            eval_strategy=self.train_cfg.training_arguments.eval_strategy,
-            save_strategy="no",
-            output_dir=f"./results/client_{self.client_id}",
-            group_by_length=self.train_cfg.training_arguments.group_by_length,
-            report_to=self.train_cfg.training_arguments.report_to,
-            dataloader_drop_last=False,
-        )
-
-        # Create trainer
-        trainer = transformers.Trainer(
-            model=self.model,
-            args=training_args,
-            train_dataset=self.train_dataset,
-            eval_dataset=self.eval_dataset,
-            data_collator=DataCollatorForSeq2Seq(
-                self.tokenizer, 
-                pad_to_multiple_of=8, 
-                return_tensors="pt",
-                padding=True
-            ),
-            compute_metrics=self.compute_metrics,
-        )
-
-        # Train and local evaluate
-        print(f"Client: Client {self.client_id}: Starting training")
-        train_results = trainer.train()
-        print(f"Client: Client {self.client_id}: Training completed")
-
-        local_eval_results = trainer.evaluate()
-        print(f"Client: Client {self.client_id}: Evaluating completed")
-
-        # Stop carbon tracking
         emissions = None
-        if self.carbon_tracker:
-            emissions = self.carbon_tracker.stop_tracking()
+        emissions_result = None
+        try:
+            # Calculate learning rate with cosine annealing
+            learning_rate = cosine_annealing(
+                self.current_round,
+                self.num_rounds,
+                self.train_cfg.learning_rate_max,
+                self.train_cfg.learning_rate_min,
+            )
 
-        # Clean up trainer
-        del trainer
-        self.model.zero_grad()
-        self._cleanup_memory()
+            # Configure training arguments
+            training_args = transformers.TrainingArguments(
+                per_device_train_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
+                per_device_eval_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
+                gradient_accumulation_steps=self.train_cfg.training_arguments.gradient_accumulation_steps,
+                warmup_steps=self.train_cfg.warmup,
+                num_train_epochs=self.train_cfg.num_epochs,
+                learning_rate=learning_rate,
+                fp16=False,
+                logging_steps=self.train_cfg.training_arguments.logging_steps,
+                optim=self.train_cfg.training_arguments.optim,
+                eval_strategy=self.train_cfg.training_arguments.eval_strategy,
+                save_strategy="no",
+                output_dir=f"./results/client_{self.client_id}",
+                group_by_length=self.train_cfg.training_arguments.group_by_length,
+                report_to=self.train_cfg.training_arguments.report_to,
+                dataloader_drop_last=False,
+            )
 
-        # Prepare metrics
-        metrics = {
-            "train_loss": float(train_results.metrics.get("train_loss", 0.0)),
-            "eval_loss": float(local_eval_results.get("eval_loss", 0.0)),
-            "eval_rougeL": float(local_eval_results.get("eval_rougeL", 0.0)),
-        }
+            # Create trainer
+            trainer = transformers.Trainer(
+                model=self.model,
+                args=training_args,
+                train_dataset=self.train_dataset,
+                eval_dataset=self.eval_dataset,
+                data_collator=DataCollatorForSeq2Seq(
+                    self.tokenizer,
+                    pad_to_multiple_of=8,
+                    return_tensors="pt",
+                    padding=True
+                ),
+                compute_metrics=self.compute_metrics,
+            )
 
-        # Add carbon and rank information
-        if self.client_config:
-            if self.carbon_aware_enabled:
-                # Carbon-aware mode: get current rank from API
-                current_rank_type = self.api_client.rank_manager.state.current_rank_assignments.get(
-                    self.client_id, "Type_0"
-                )
-                metrics["current_rank_type"] = current_rank_type
-                metrics["rank_updated"] = rank_updated
-            else:
-                # Traditional mode: determine rank from server config
-                metrics["current_rank_type"] = self._get_traditional_rank_type(config)
-                metrics["rank_updated"] = False
+            # Train and local evaluate
+            print(f"Client: Client {self.client_id}: Starting training")
+            train_results = trainer.train()
+            print(f"Client: Client {self.client_id}: Training completed")
 
-            # Add carbon emissions if available
-            if emissions is not None:
-                metrics["carbon_emissions_kg"] = emissions
-                summary = create_client_summary(self.client_config, emissions)
-                metrics.update(summary)
+            local_eval_results = trainer.evaluate()
+            print(f"Client: Client {self.client_id}: Evaluating completed")
 
-        # Return parameters
-        updated_parameters = get_parameters(self.model)
-        return updated_parameters, len(self.train_dataset), metrics
+            if self.carbon_tracker:
+                emissions = self.carbon_tracker.stop_tracking(success=True)
+                emissions_result = self.carbon_tracker.last_result
+
+            # Clean up trainer
+            del trainer
+            self.model.zero_grad()
+            self._cleanup_memory()
+
+            # Prepare metrics
+            metrics = {
+                "train_loss": float(train_results.metrics.get("train_loss", 0.0)),
+                "eval_loss": float(local_eval_results.get("eval_loss", 0.0)),
+                "eval_rougeL": float(local_eval_results.get("eval_rougeL", 0.0)),
+                "client_id": int(self.client_id),
+            }
+
+            # Add carbon and rank information
+            if self.client_config:
+                if self.carbon_aware_enabled:
+                    current_rank_type = self.api_client.rank_manager.state.current_rank_assignments.get(
+                        self.client_id, "Type_0"
+                    )
+                    metrics["current_rank_type"] = current_rank_type
+                    metrics["rank_updated"] = rank_updated
+                else:
+                    metrics["current_rank_type"] = self._get_traditional_rank_type(config)
+                    metrics["rank_updated"] = False
+
+                if emissions is not None:
+                    summary = create_client_summary(
+                        self.client_config,
+                        emissions,
+                        emissions_result=emissions_result,
+                    )
+                    metrics.update(summary)
+
+            updated_parameters = get_parameters(self.model)
+            return updated_parameters, len(self.train_dataset), metrics
+
+        except Exception:
+            if self.carbon_tracker:
+                self.carbon_tracker.abort_tracking()
+            raise
     
     def evaluate(self, parameters: NDArrays, config: Dict[str, Scalar]) -> Tuple[float, int, Dict]:
         """Evaluate model on local dataset."""
@@ -454,15 +485,24 @@ def client_fn(context: Context) -> LoRAClient:
     if isinstance(carbon_aware_enabled, str):
         carbon_aware_enabled = carbon_aware_enabled.lower() == "true"
 
-    # TODO: Client id assignment consecutive
-    current_pid = os.getpid()
-    client_id = int(current_pid) % num_clients
+    seed = resolve_seed(context.run_config)
+    seed_all(seed)
+    clock = build_clock_from_config(dict(context.run_config))
 
-    print(f"Client: Client {client_id}: Starting initialization")
+    assumed_power = float(
+        context.run_config.get(
+            "runtime.assumed-power-w",
+            context.run_config.get("runtime-assumed-power-w", 100.0),
+        )
+    )
+
+    node_config = getattr(context, "node_config", None) or {}
+    client_id, id_source = resolve_client_id(node_config, num_clients)
+
+    print(f"Client: Client {client_id}: Starting initialization (identity={id_source})")
     print(f"Client: Client {client_id}: API URL = {api_base_url}")
     print(f"Client: Client {client_id}: Carbon-aware = {carbon_aware_enabled}")
 
-    # Create client with carbon-aware features
     client = LoRAClient(
         client_id=client_id,
         model_cfg=cfg.model,
@@ -472,6 +512,9 @@ def client_fn(context: Context) -> LoRAClient:
         num_clients=num_clients,
         api_base_url=api_base_url,
         carbon_aware_enabled=carbon_aware_enabled,
+        clock=clock,
+        seed=seed,
+        assumed_power_w=assumed_power,
     ).to_client()
 
     print(f"Client: Client {client_id}: Successfully created client")

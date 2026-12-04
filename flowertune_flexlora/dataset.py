@@ -308,21 +308,23 @@ def prepare_client_datasets_from_api(
     # Check if we should split training data for validation
     val_set_size = api_dataset_cfg.get("val_set_size", 0)
     
+    shuffle_seed = int(api_dataset_cfg.get("shuffle_seed", 42))
+
     if val_set_size > 0:
         # Split training data into train and validation
         train_val_split = train_dataset.train_test_split(
-            test_size=val_set_size, 
-            shuffle=True, 
-            seed=42
+            test_size=val_set_size,
+            shuffle=True,
+            seed=shuffle_seed,
         )
-        train_dataset = train_val_split["train"].shuffle()
-        eval_dataset = train_val_split["test"].shuffle()
+        train_dataset = train_val_split["train"].shuffle(seed=shuffle_seed)
+        eval_dataset = train_val_split["test"].shuffle(seed=shuffle_seed)
     else:
         # Use separate datasets without splitting
-        train_dataset = train_dataset.shuffle()
-        eval_dataset = eval_dataset.shuffle()
-        test_dataset = test_dataset.shuffle()
-    
+        train_dataset = train_dataset.shuffle(seed=shuffle_seed)
+        eval_dataset = eval_dataset.shuffle(seed=shuffle_seed)
+        test_dataset = test_dataset.shuffle(seed=shuffle_seed)
+
     # Process datasets (generate prompts and tokenize)
     train_dataset = train_dataset.map(
         lambda x: generate_and_tokenize_prompt(
@@ -333,7 +335,7 @@ def prepare_client_datasets_from_api(
             train_on_inputs=api_dataset_cfg.get("train_on_inputs", True)
         )
     )
-    
+
     eval_dataset = eval_dataset.map(
         lambda x: generate_and_tokenize_prompt(
             x,
@@ -343,7 +345,7 @@ def prepare_client_datasets_from_api(
             train_on_inputs=api_dataset_cfg.get("train_on_inputs", True)
         )
     )
-    
+
     test_dataset = test_dataset.map(
         lambda x: generate_and_tokenize_prompt(
             x,

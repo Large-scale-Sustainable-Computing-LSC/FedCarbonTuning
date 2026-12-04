@@ -1,131 +1,224 @@
-import torch
+"""Federated aggregation helpers.
+
+``padded_factor_avg`` is the recovered zero-padding factor-averaging method.
+``flexlora`` remains a deprecated configuration alias for that same method and
+must never silently redirect to a different algorithm (e.g. Bai et al. SVD FlexLoRA).
+"""
+
+from __future__ import annotations
+
+import warnings
+from typing import Dict, List, Optional, Sequence, Tuple
+
 import numpy as np
-from typing import List, Dict, Tuple, Optional
-from collections import OrderedDict
+import torch
 from peft import get_peft_model_state_dict
 
 from flwr.common import Parameters, ndarrays_to_parameters, parameters_to_ndarrays
 from flwr.server.strategy.aggregate import aggregate
 
 
+PADDED_FACTOR_AVG = "padded_factor_avg"
+FLEXLORA_ALIAS = "flexlora"
+SUPPORTED_BASELINES = {PADDED_FACTOR_AVG, FLEXLORA_ALIAS, "fedavg"}
+
+
+class AggregationError(ValueError):
+    """Raised when aggregation inputs are invalid."""
+
+
 def weighted_average(metrics: List[Tuple[int, Dict]]) -> Dict:
     """Aggregate metrics weighted by number of examples."""
     if not metrics:
         return {}
-    
-    # Get total examples
+
     total_examples = sum(num_examples for num_examples, _ in metrics)
-    
-    # Initialize result
+    if total_examples <= 0:
+        raise AggregationError("weighted_average requires positive total examples")
+
     aggregated = {}
-    
-    # Aggregate core training metrics only
     core_metrics = ["train_loss", "eval_loss", "eval_rougeL"]
     for metric in core_metrics:
         if any(metric in m for _, m in metrics):
             values = [num_examples * m.get(metric, 0.0) for num_examples, m in metrics]
             aggregated[metric] = sum(values) / total_examples
-    
+
     return aggregated
 
 
 def fedavg_aggregate(results: List[Tuple[Parameters, int]]) -> Parameters:
     """Standard FedAvg aggregation."""
-    # Extract parameters and weights
+    if not results:
+        raise AggregationError("fedavg_aggregate received empty results")
     weights_results = [
         (parameters_to_ndarrays(parameters), num_examples)
         for parameters, num_examples in results
     ]
-
-    # Use Flower's aggregate function
     return ndarrays_to_parameters(aggregate(weights_results))
 
 
-def extract_param_info(model):
-    """Extract parameter structure information from model.
-    
-    Args:
-        model: PEFT model with LoRA adapters
-        
-    Returns:
-        Dictionary mapping parameter indices to their types and names
-    """
+def extract_param_info(model) -> Dict[int, Dict[str, str]]:
+    """Extract parameter structure information from a PEFT model."""
     state_dict = get_peft_model_state_dict(model)
     param_info = {}
-
-    # Map parameter names to their indices
     for i, (name, _) in enumerate(state_dict.items()):
-        if 'lora_A' in name:
-            param_info[i] = {'type': 'lora_A', 'name': name}
-        elif 'lora_B' in name:
-            param_info[i] = {'type': 'lora_B', 'name': name}
-
+        if "lora_A" in name:
+            param_info[i] = {"type": "lora_A", "name": name}
+        elif "lora_B" in name:
+            param_info[i] = {"type": "lora_B", "name": name}
+        else:
+            param_info[i] = {"type": "other", "name": name}
     return param_info
 
 
-def flexlora_aggregate(results: List[Tuple[Parameters, int]], param_info: Dict = None) -> Parameters:
-    """FlexLoRA aggregation that merges different LoRA ranks.
-    
-    This method uses parameter structure information to correctly identify LoRA matrices.
-    
-    Args:
-        results: List of (parameters, num_examples) tuples from clients
-        param_info: Dictionary mapping parameter indices to their types
-        
-    Returns:
-        Aggregated parameters
+def resolve_aggregation_method(name: str) -> str:
+    """Normalize baseline name; keep flexlora as deprecated alias only."""
+    key = str(name).strip().lower()
+    if key == FLEXLORA_ALIAS:
+        warnings.warn(
+            "model.baseline='flexlora' is a deprecated alias for "
+            "'padded_factor_avg' (zero-padding factor-averaging). "
+            "It does not invoke Bai et al. FlexLoRA SVD aggregation.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return PADDED_FACTOR_AVG
+    if key == PADDED_FACTOR_AVG:
+        return PADDED_FACTOR_AVG
+    if key == "fedavg":
+        return "fedavg"
+    raise AggregationError(
+        f"Unknown aggregation method {name!r}; "
+        f"supported: {sorted(SUPPORTED_BASELINES)}"
+    )
+
+
+def _validate_factor_inputs(
+    params_list: Sequence[Sequence[np.ndarray]],
+    weights: np.ndarray,
+    param_info: Optional[Dict[int, Dict[str, str]]],
+) -> None:
+    if not params_list:
+        raise AggregationError("padded_factor_avg received empty client parameter list")
+    n_params = len(params_list[0])
+    if n_params == 0:
+        raise AggregationError("padded_factor_avg: clients provided zero parameters")
+    for i, params in enumerate(params_list):
+        if len(params) != n_params:
+            raise AggregationError(
+                f"Client {i} parameter count {len(params)} != expected {n_params}"
+            )
+    if weights.ndim != 1 or len(weights) != len(params_list):
+        raise AggregationError("Aggregation weights must be 1-D and match client count")
+    if np.any(weights < 0):
+        raise AggregationError("Aggregation weights must be nonnegative")
+    if not np.isfinite(weights).all():
+        raise AggregationError("Aggregation weights must be finite")
+    total = float(np.sum(weights))
+    if total <= 0:
+        raise AggregationError("Aggregation weights must sum to a positive value")
+
+    if param_info:
+        names = [param_info[i]["name"] for i in range(len(param_info))]
+        if len(names) != n_params:
+            raise AggregationError(
+                f"param_info length {len(names)} does not match parameter count {n_params}"
+            )
+
+
+def padded_factor_avg(
+    results: List[Tuple[Parameters, int]],
+    param_info: Dict = None,
+    *,
+    device: Optional[torch.device] = None,
+) -> Parameters:
+    """Zero-padding factor-averaging of heterogeneous LoRA A/B factors.
+
+    Preserves the recovered numerical intent:
+    - ``lora_A``: pad/accumulate along rank rows
+    - ``lora_B``: pad/accumulate along rank columns
+    - other tensors: direct weighted accumulation
+    - client weights: ``num_examples`` normalized to sum 1
     """
-    # Convert results to arrays
+    if not results:
+        raise AggregationError("padded_factor_avg received empty results")
+
     params_list = [parameters_to_ndarrays(parameters) for parameters, _ in results]
-    weights = np.array([num_examples for _, num_examples in results])
-    weights = weights / np.sum(weights)  # Normalize weights
+    weights = np.array([num_examples for _, num_examples in results], dtype=np.float64)
+    _validate_factor_inputs(params_list, weights, param_info)
+    weights = weights / np.sum(weights)
 
-    # Create merged parameters list
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     merged_params = []
-
-    # Process parameters
     for param_idx in range(len(params_list[0])):
-        # Determine parameter type using param_info if available
-        param_type = 'other'
+        param_type = "other"
         if param_info and param_idx in param_info:
-            param_type = param_info[param_idx]['type']
+            param_type = param_info[param_idx]["type"]
 
-        # Determine final tensor shape based on parameter type
-        if param_type == 'lora_A':
-            max_rows = max(torch.tensor(params[param_idx]).shape[0] for params in params_list)
-            cols = torch.tensor(params_list[0][param_idx]).shape[1]
+        shapes = [np.asarray(params[param_idx]).shape for params in params_list]
+        if param_type == "lora_A":
+            # (rank, in_features)
+            in_dims = {shape[1] for shape in shapes}
+            if len(in_dims) != 1:
+                raise AggregationError(
+                    f"Incompatible lora_A in_features at index {param_idx}: {shapes}"
+                )
+            max_rows = max(shape[0] for shape in shapes)
+            cols = shapes[0][1]
             final_shape = (max_rows, cols)
-        elif param_type == 'lora_B':
-            rows = torch.tensor(params_list[0][param_idx]).shape[0]
-            max_cols = max(torch.tensor(params[param_idx]).shape[1] for params in params_list)
+        elif param_type == "lora_B":
+            # (out_features, rank)
+            out_dims = {shape[0] for shape in shapes}
+            if len(out_dims) != 1:
+                raise AggregationError(
+                    f"Incompatible lora_B out_features at index {param_idx}: {shapes}"
+                )
+            rows = shapes[0][0]
+            max_cols = max(shape[1] for shape in shapes)
             final_shape = (rows, max_cols)
         else:
-            final_shape = torch.tensor(params_list[0][param_idx]).shape
-        
-        merged_tensor = torch.zeros(final_shape, device='cuda', dtype=torch.float32)
+            if len(set(shapes)) != 1:
+                raise AggregationError(
+                    f"Incompatible shapes for parameter {param_idx}: {shapes}"
+                )
+            final_shape = shapes[0]
+
+        merged_tensor = torch.zeros(final_shape, device=device, dtype=torch.float32)
 
         for i, params in enumerate(params_list):
-            client_tensor = torch.tensor(params[param_idx], device='cuda', dtype=torch.float32)
-
-            if param_type == 'lora_A':
-                # LoRA A matrix: accumulate rows up to client's rank
+            client_tensor = torch.as_tensor(
+                params[param_idx], device=device, dtype=torch.float32
+            )
+            if param_type == "lora_A":
                 client_rows = client_tensor.shape[0]
-                merged_tensor[:client_rows, :].add_(client_tensor, alpha=weights[i])
-            elif param_type == 'lora_B':
-                # LoRA B matrix: accumulate columns up to client's rank  
+                merged_tensor[:client_rows, :].add_(client_tensor, alpha=float(weights[i]))
+            elif param_type == "lora_B":
                 client_cols = client_tensor.shape[1]
-                merged_tensor[:, :client_cols].add_(client_tensor, alpha=weights[i])
+                merged_tensor[:, :client_cols].add_(client_tensor, alpha=float(weights[i]))
             else:
-                # Standard parameters: direct weighted accumulation
-                merged_tensor.add_(client_tensor, alpha=weights[i])
-            
+                merged_tensor.add_(client_tensor, alpha=float(weights[i]))
             del client_tensor
 
-        # Add to merged parameters list
-        merged_params.append(merged_tensor.cpu().numpy())
-
+        merged_params.append(merged_tensor.detach().cpu().numpy())
         del merged_tensor
-    
-    torch.cuda.empty_cache()
+
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     return ndarrays_to_parameters(merged_params)
+
+
+def flexlora_aggregate(
+    results: List[Tuple[Parameters, int]], param_info: Dict = None
+) -> Parameters:
+    """Deprecated alias for :func:`padded_factor_avg` (same mathematics)."""
+    warnings.warn(
+        "flexlora_aggregate() is deprecated; use padded_factor_avg(). "
+        "This alias preserves zero-padding factor-averaging and does not "
+        "implement Bai et al. FlexLoRA.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return padded_factor_avg(results, param_info)

@@ -12,7 +12,9 @@ htmlcov/
 
 # Virtual environments
 .venv/
+.venv*/
 venv/
+venv-*/
 env/
 ENV/
 .env/
@@ -51,6 +53,10 @@ tmp/
 temp/
 *.local.md
 docs_audit_tmp*
+
+# Local thesis / manuscript PDFs (do not commit unless explicitly intended)
+FinalThesis_*.pdf
+Carbon_Aware_Federated_Fine_Tuning_of_Foundation_Models.pdf
 
 # Datasets, carbon traces, and config payloads (large / possibly restricted)
 # Preserve small intentional fixtures under tests/fixtures/ if added later.

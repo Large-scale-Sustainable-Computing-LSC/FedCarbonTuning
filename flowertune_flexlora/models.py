@@ -49,68 +49,66 @@ def validate_custom_config(custom_config: Dict, num_clients: int) -> None:
             raise ValueError(f"Invalid rank type '{rank_type}' for client {client_id}. Must be one of {valid_types}")
 
 
-def generate_client_lora_configs(num_clients: int, distribution: str, custom_config: Optional[Dict] = None) -> Dict[int, Dict]:
+def generate_client_lora_configs(
+    num_clients: int,
+    distribution: str,
+    custom_config: Optional[Dict] = None,
+    seed: Optional[int] = None,
+) -> Dict[int, Dict]:
     """Generate LoRA configurations for all clients based on distribution strategy.
-    
-    This follows the original implementation by generating all client configs at once
-    and storing them in a dictionary, ensuring they remain consistent across rounds.
-    
-    Args:
-        num_clients: Total number of clients
-        distribution: Strategy for LoRA rank distribution
-        
-    Returns:
-        Dictionary mapping client IDs to their LoRA configurations
+
+    Relative / quantile-style heterogeneous assignments are unchanged. When
+    ``seed`` is provided, ``random`` / ``heavy_tail*`` / ``normal`` sampling is
+    drawn from seeded RNGs for repeatability (not a full determinism guarantee).
     """
     # Define different LoRA configurations based on original implementation
     config_types = {
-        'Type_0': {'q_proj': 8, 'v_proj': 8, 'k_proj': 8, 'o_proj': 8, 
+        'Type_0': {'q_proj': 8, 'v_proj': 8, 'k_proj': 8, 'o_proj': 8,
                   'gate_proj': 8, 'down_proj': 8, 'up_proj': 8},
-        'Type_1': {'q_proj': 128, 'v_proj': 128, 'k_proj': 128, 'o_proj': 128, 
+        'Type_1': {'q_proj': 128, 'v_proj': 128, 'k_proj': 128, 'o_proj': 128,
                   'gate_proj': 128, 'down_proj': 128, 'up_proj': 128},
-        'Type_2': {'q_proj': 32, 'v_proj': 32, 'k_proj': 32, 'o_proj': 32, 
+        'Type_2': {'q_proj': 32, 'v_proj': 32, 'k_proj': 32, 'o_proj': 32,
                   'gate_proj': 128, 'down_proj': 128, 'up_proj': 128},
-        'Type_3': {'q_proj': 32, 'v_proj': 32, 'k_proj': 32, 'o_proj': 32, 
+        'Type_3': {'q_proj': 32, 'v_proj': 32, 'k_proj': 32, 'o_proj': 32,
                   'gate_proj': 32, 'down_proj': 32, 'up_proj': 32}
     }
-    
+
+    rng = random.Random(seed) if seed is not None else random
+    np_rng = np.random.default_rng(seed) if seed is not None else np.random
+
     # For homogeneous distribution, return None (all clients use same config)
     if distribution == "homo":
         return {client_id: None for client_id in range(num_clients)}
-    
+
     # For heterogeneous distributions, generate client-specific configs
     client_configs = {}
 
     if distribution == "custom":
-        # Custom distribution provided by user
         if custom_config is None:
             raise ValueError("Custom distribution requires a custom_config dictionary")
-        
+
         validate_custom_config(custom_config, num_clients)
-        
+
         for client_id in range(num_clients):
             client_key = client_id
             if client_key not in custom_config and str(client_key) in custom_config:
-                # Handle both int and str keys
                 client_key = str(client_key)
-            
+
             if client_key in custom_config:
                 type_name = custom_config[client_key]
                 client_configs[client_id] = config_types[type_name].copy()
                 print(f"Custom config: Client {client_id} -> {type_name}: {client_configs[client_id]}")
             else:
                 raise ValueError(f"No configuration found for client {client_id} in custom_config")
-    
+
     elif distribution == "random":
-        # Random selection as in original code
         for client_id in range(num_clients):
-            type_idx = random.randint(0, 3)
+            type_idx = rng.randint(0, 3)
             client_configs[client_id] = config_types[f'Type_{type_idx}']
-    
+
     elif distribution == "heavy_tail":
-        # Heavy-tailed distribution as in original code
         for client_id in range(num_clients):
-            rand_num = random.random()
+            rand_num = rng.random()
             if rand_num < 0.80:
                 config_type = 'Type_0'
             elif rand_num < 0.90:
@@ -119,13 +117,11 @@ def generate_client_lora_configs(num_clients: int, distribution: str, custom_con
                 config_type = 'Type_2'
             else:
                 config_type = 'Type_3'
-            
             client_configs[client_id] = config_types[config_type]
-    
+
     elif distribution == "heavy_tail_strong":
-        # Reversed heavy-tail distribution
         for client_id in range(num_clients):
-            rand_num = random.random()
+            rand_num = rng.random()
             if rand_num < 0.80:
                 config_type = 'Type_1'
             elif rand_num < 0.90:
@@ -134,26 +130,24 @@ def generate_client_lora_configs(num_clients: int, distribution: str, custom_con
                 config_type = 'Type_3'
             else:
                 config_type = 'Type_0'
-            
             client_configs[client_id] = config_types[config_type]
-    
+
     elif distribution == "normal":
-        # Normal distribution as in original code
+        # Original relative / continuous sampling over Type indices
         positions = np.array([0, 3, 2, 1])
         mu = 1.5
         sigma = 0.7
         probabilities = norm.pdf(positions, mu, sigma)
         probabilities /= probabilities.sum()
-        
+
         for client_id in range(num_clients):
-            selected_var = np.random.choice(positions, p=probabilities)
+            selected_var = int(np_rng.choice(positions, p=probabilities))
             client_configs[client_id] = config_types[f'Type_{selected_var}']
-    
+
     else:
-        # Default to Type_0 for unknown strategies
         for client_id in range(num_clients):
             client_configs[client_id] = config_types['Type_0']
-    
+
     return client_configs
 
 
