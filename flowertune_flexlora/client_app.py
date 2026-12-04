@@ -387,25 +387,29 @@ class LoRAClient(NumPyClient):
                 "client_id": int(self.client_id),
             }
 
-            # Add carbon and rank information
+            # Add carbon and rank information.
+            # current_rank_type = rank used for the returned update this round.
+            # initial_config_rank_type comes from startup config summary only.
             if self.client_config:
                 if self.carbon_aware_enabled:
                     current_rank_type = self.api_client.rank_manager.state.current_rank_assignments.get(
                         self.client_id, "Type_0"
                     )
-                    metrics["current_rank_type"] = current_rank_type
                     metrics["rank_updated"] = rank_updated
                 else:
-                    metrics["current_rank_type"] = self._get_traditional_rank_type(config)
+                    current_rank_type = self._get_traditional_rank_type(config)
                     metrics["rank_updated"] = False
 
-                if emissions is not None:
-                    summary = create_client_summary(
-                        self.client_config,
-                        emissions,
-                        emissions_result=emissions_result,
-                    )
-                    metrics.update(summary)
+                metrics["current_rank_type"] = current_rank_type
+
+                summary = create_client_summary(
+                    self.client_config,
+                    emissions,
+                    emissions_result=emissions_result,
+                )
+                metrics.update(summary)
+                # Guard against any future summary key collision
+                metrics["current_rank_type"] = current_rank_type
 
             updated_parameters = get_parameters(self.model)
             return updated_parameters, len(self.train_dataset), metrics

@@ -85,3 +85,12 @@ def test_successful_activation_and_exact_lookup():
     cfg = client.get("/client/1/config")
     assert cfg.status_code == 200
     assert cfg.json()["carbon_config"]["timestamp"].startswith("2024-01-27T10:00:00")
+
+    # Explicit timestamp query (shared experiment hour) is accepted
+    cfg_ts = client.get(
+        "/client/0/config",
+        params={"timestamp": "2024-01-27T11:30:00+00:00"},
+    )
+    assert cfg_ts.status_code == 200
+    assert cfg_ts.json()["carbon_config"]["timestamp"].startswith("2024-01-27T11:00:00")
+    assert cfg_ts.json()["carbon_config"]["carbon_intensity"] == 200.0
