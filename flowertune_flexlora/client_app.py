@@ -32,12 +32,17 @@ from flowertune_flexlora.time_clock import build_clock_from_config
 from flowertune_flexlora.reproducibility import dataset_shuffle_seed, resolve_seed, seed_all
 from flowertune_flexlora.evaluation import (
     GENERATION_ROUGE_KEY,
+    METRIC_SCOPE_CLIENT_PROJECTION,
     METRIC_SCOPE_LOCAL_PRE_AGG,
-    TEACHER_FORCED_ROUGE_KEY,
+    TEACHER_FORCED_LEGACY_1829_KEY,
+    TEACHER_FORCED_PAD_REPLACEMENT_KEY,
     GenerationEvalConfig,
     compute_teacher_forced_argmax_rouge,
     evaluate_generation_rouge,
     examples_from_instruction_records,
+    flower_safe_metrics,
+    resolve_eval_split,
+    resolve_model_scope,
 )
 from flowertune_flexlora.adapter_transfer import AdapterTransferError
 from utils.prompter import Prompter
@@ -82,6 +87,11 @@ class LoRAClient(NumPyClient):
         self.seed = seed
         self.assumed_power_w = assumed_power_w
         self.current_rank_config = None
+        self._last_transfer_report: Dict[str, Any] = {
+            "loaded_global_parameters": False,
+            "effective_update_preservation": "n/a",
+            "schema_mode": "n/a",
+        }
 
         # Initialize API client
         self._initialize_api_client()
@@ -264,7 +274,14 @@ class LoRAClient(NumPyClient):
             )
         return records
 
-    def _run_generation_eval(self, dataset, *, split: str) -> Dict[str, Any]:
+    def _run_generation_eval(
+        self,
+        dataset,
+        *,
+        split: str,
+        scope: str,
+        transfer_semantics: Optional[str] = None,
+    ) -> Dict[str, Any]:
         examples = examples_from_instruction_records(
             self._records_from_dataset(dataset),
             prompter=self.prompter,
@@ -274,28 +291,63 @@ class LoRAClient(NumPyClient):
             self.tokenizer,
             examples,
             self._generation_config(),
-            scope=METRIC_SCOPE_LOCAL_PRE_AGG,
+            scope=scope,
             split=split,
             adapter_rank_config=dict(self.current_rank_config)
             if getattr(self, "current_rank_config", None)
             else None,
             device=self.device,
+            transfer_semantics=transfer_semantics,
         )
-        return report.as_metrics_dict()
-    
-    def compute_metrics(self, pred):
-        """Historical teacher-forced argmax ROUGE (explicitly named).
+        return report.as_metrics_dict(flower_safe=True)
 
-        This is **not** generation-based evaluation. Prefer
-        ``_run_generation_eval`` for protocol-aligned scores.
+    def compute_metrics(self, pred):
+        """Teacher-forced argmax ROUGE variants (explicitly named; not generation).
+
+        Emits both the recovered legacy-1829 metric and the pad-replacement
+        variant. They are not claimed to be directly comparable to each other
+        or to generation ROUGE.
         """
-        score = compute_teacher_forced_argmax_rouge(
+        legacy_key, legacy_score = compute_teacher_forced_argmax_rouge(
             self.tokenizer,
             pred.predictions,
             pred.label_ids,
-            replacement_token_id=getattr(self.tokenizer, "pad_token_id", 0) or 0,
+            variant="legacy_1829",
         )
-        return {TEACHER_FORCED_ROUGE_KEY: round(score, 4)}
+        pad_key, pad_score = compute_teacher_forced_argmax_rouge(
+            self.tokenizer,
+            pred.predictions,
+            pred.label_ids,
+            variant="pad_replacement",
+        )
+        return {
+            legacy_key: round(legacy_score, 4),
+            pad_key: round(pad_score, 4),
+        }
+
+    def _apply_incoming_parameters(self, parameters: NDArrays) -> Dict[str, Any]:
+        """Load server/global parameters; record projection semantics when needed."""
+        if len(parameters) == 0:
+            self._last_transfer_report = {
+                "loaded_global_parameters": False,
+                "effective_update_preservation": "n/a",
+                "schema_mode": "n/a",
+            }
+            return self._last_transfer_report
+        # Flower NDArrays carry no names → legacy positional (explicitly labelled).
+        report = set_parameters(self.model, parameters, source_names=None)
+        report = dict(report)
+        report["loaded_global_parameters"] = True
+        self._last_transfer_report = report
+        return report
+
+    def _scope_from_transfer(self, transfer_report: Optional[Dict[str, Any]]) -> str:
+        return resolve_model_scope(
+            loaded_global_parameters=bool(
+                transfer_report and transfer_report.get("loaded_global_parameters")
+            ),
+            transfer_report=transfer_report,
+        )
     
     def _create_model_with_server_config(self, server_lora_config: Optional[Dict[str, int]]) -> None:
         """Create model using server-provided LoRA configuration."""
@@ -358,16 +410,19 @@ class LoRAClient(NumPyClient):
                 
                 self._create_model_with_server_config(server_lora_config)
         
-        # Set global parameters (heterogeneous ranks may truncate/pad explicitly)
-        if len(parameters) > 0:
-            transfer_report = set_parameters(self.model, parameters)
-            if not transfer_report.get("preserves_full_update", True):
-                print(
-                    f"Client: Client {self.client_id}: parameter transfer truncated "
-                    f"{len(transfer_report.get('truncated_keys', []))} tensor(s); "
-                    "full LoRA update is not preserved"
-                )
+        # Load global/server parameters (positional Flower path = unverified schema).
+        transfer_report = self._apply_incoming_parameters(parameters)
+        if transfer_report.get("loaded_global_parameters"):
+            print(
+                f"Client: Client {self.client_id}: transfer "
+                f"preservation={transfer_report.get('effective_update_preservation')} "
+                f"schema={transfer_report.get('schema_mode')}"
+            )
             self._cleanup_memory()
+
+        # After local training, metrics describe the local pre-aggregation model.
+        # Incoming projection scope is recorded separately for the load step.
+        incoming_scope = self._scope_from_transfer(transfer_report)
 
         # Start carbon tracking before intensive computation
         # Boundary: includes train + local val eval; excludes server/communication/idle.
@@ -427,7 +482,12 @@ class LoRAClient(NumPyClient):
             local_eval_results = trainer.evaluate()
             print(f"Client: Client {self.client_id}: Validation loss/teacher-forced eval completed")
 
-            generation_metrics = self._run_generation_eval(self.eval_dataset, split="validation")
+            # Post-training metrics are local pre-aggregation (returned update).
+            generation_metrics = self._run_generation_eval(
+                self.eval_dataset,
+                split="validation",
+                scope=METRIC_SCOPE_LOCAL_PRE_AGG,
+            )
             print(f"Client: Client {self.client_id}: Validation generation eval completed")
 
             if self.carbon_tracker:
@@ -439,7 +499,7 @@ class LoRAClient(NumPyClient):
             self._cleanup_memory()
 
             val_n = len(self.eval_dataset)
-            metrics = {
+            metrics: Dict[str, Any] = {
                 "train_loss": float(train_results.metrics.get("train_loss", 0.0)),
                 "eval_loss": float(local_eval_results.get("eval_loss", 0.0)),
                 "client_id": int(self.client_id),
@@ -448,16 +508,33 @@ class LoRAClient(NumPyClient):
                 "eval_num_examples": int(val_n),
                 "eval_scope": METRIC_SCOPE_LOCAL_PRE_AGG,
                 "eval_split": "validation",
+                "incoming_param_scope": incoming_scope,
+                "transfer_schema_mode": str(transfer_report.get("schema_mode", "n/a")),
+                "effective_update_preservation": str(
+                    transfer_report.get("effective_update_preservation", "n/a")
+                ),
             }
-            # Keep teacher-forced metric under its explicit name only.
-            if TEACHER_FORCED_ROUGE_KEY in local_eval_results:
-                metrics[TEACHER_FORCED_ROUGE_KEY] = float(
-                    local_eval_results[TEACHER_FORCED_ROUGE_KEY]
+            if self.current_rank_config is not None:
+                metrics["projection_rank_config_json"] = json.dumps(
+                    dict(self.current_rank_config), sort_keys=True
                 )
-            elif f"eval_{TEACHER_FORCED_ROUGE_KEY}" in local_eval_results:
-                metrics[TEACHER_FORCED_ROUGE_KEY] = float(
-                    local_eval_results[f"eval_{TEACHER_FORCED_ROUGE_KEY}"]
+            if transfer_report.get("target_ranks"):
+                metrics["projection_target_ranks_json"] = json.dumps(
+                    transfer_report["target_ranks"], sort_keys=True
                 )
+            if transfer_report.get("source_ranks"):
+                metrics["projection_source_ranks_json"] = json.dumps(
+                    transfer_report["source_ranks"], sort_keys=True
+                )
+
+            for key in (
+                TEACHER_FORCED_LEGACY_1829_KEY,
+                TEACHER_FORCED_PAD_REPLACEMENT_KEY,
+            ):
+                if key in local_eval_results:
+                    metrics[key] = float(local_eval_results[key])
+                elif f"eval_{key}" in local_eval_results:
+                    metrics[key] = float(local_eval_results[f"eval_{key}"])
 
             gen_score = float(generation_metrics[GENERATION_ROUGE_KEY])
             metrics[GENERATION_ROUGE_KEY] = gen_score
@@ -465,7 +542,9 @@ class LoRAClient(NumPyClient):
             metrics["local_pre_aggregation_val_generation_rougeL"] = gen_score
             # Compatibility key for EarlyStoppingManager; labelled as local val generation.
             metrics["eval_rougeL"] = gen_score
-            metrics["generation_config"] = generation_metrics.get("generation_config")
+            metrics["generation_config_json"] = generation_metrics.get(
+                "generation_config_json", self._generation_config().to_json()
+            )
 
             # Add carbon and rank information.
             # current_rank_type = rank used for the returned update this round.
@@ -490,7 +569,7 @@ class LoRAClient(NumPyClient):
                 metrics["current_rank_type"] = current_rank_type
 
             updated_parameters = get_parameters(self.model)
-            return updated_parameters, len(self.train_dataset), metrics
+            return updated_parameters, len(self.train_dataset), flower_safe_metrics(metrics)
 
         except Exception:
             if self.carbon_tracker:
@@ -498,8 +577,13 @@ class LoRAClient(NumPyClient):
             raise
     
     def evaluate(self, parameters: NDArrays, config: Dict[str, Scalar]) -> Tuple[float, int, Dict]:
-        """Final evaluation on the held-out local test split only."""
-        print(f"Client: Client {self.client_id}: Evaluating on local TEST dataset")
+        """Flower evaluate: validation by default; test only with explicit action."""
+        split = resolve_eval_split(config)
+        dataset = self.test_dataset if split == "test" else self.eval_dataset
+        print(
+            f"Client: Client {self.client_id}: Evaluating on local {split.upper()} dataset "
+            f"(explicit_final_test={split == 'test'})"
+        )
 
         # Ensure model exists
         if self.model is None:
@@ -514,9 +598,9 @@ class LoRAClient(NumPyClient):
                 
                 self._create_model_with_server_config(server_lora_config)
 
-        if len(parameters) > 0:
-            set_parameters(self.model, parameters)
-            self._cleanup_memory()
+        transfer_report = self._apply_incoming_parameters(parameters)
+        scope = self._scope_from_transfer(transfer_report)
+        self._cleanup_memory()
 
         eval_args = transformers.TrainingArguments(
             per_device_eval_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
@@ -524,11 +608,10 @@ class LoRAClient(NumPyClient):
             report_to="none",
         )
 
-        # Loss on test split; generation ROUGE is the primary quality metric.
         evaluator = transformers.Trainer(
             model=self.model,
             args=eval_args,
-            eval_dataset=self.test_dataset,
+            eval_dataset=dataset,
             data_collator=DataCollatorForSeq2Seq(
                 self.tokenizer, 
                 pad_to_multiple_of=8, 
@@ -539,29 +622,69 @@ class LoRAClient(NumPyClient):
         )
 
         results = evaluator.evaluate()
-        generation_metrics = self._run_generation_eval(self.test_dataset, split="test")
+        generation_metrics = self._run_generation_eval(
+            dataset,
+            split=split,
+            scope=scope,
+            transfer_semantics=str(
+                transfer_report.get("effective_update_preservation", "n/a")
+            ),
+        )
 
         del evaluator
         self.model.zero_grad()
         self._cleanup_memory()
 
-        test_n = len(self.test_dataset)
-        results["eval_scope"] = METRIC_SCOPE_LOCAL_PRE_AGG
-        results["eval_split"] = "test"
-        results["test_num_examples"] = int(test_n)
-        results["eval_num_examples"] = int(test_n)
-        if TEACHER_FORCED_ROUGE_KEY in results:
-            pass
-        elif f"eval_{TEACHER_FORCED_ROUGE_KEY}" in results:
-            results[TEACHER_FORCED_ROUGE_KEY] = results[f"eval_{TEACHER_FORCED_ROUGE_KEY}"]
+        n_examples = len(dataset)
+        out: Dict[str, Any] = {
+            "eval_loss": float(results["eval_loss"]),
+            "eval_scope": scope,
+            "eval_split": split,
+            "eval_num_examples": int(n_examples),
+            "transfer_schema_mode": str(transfer_report.get("schema_mode", "n/a")),
+            "effective_update_preservation": str(
+                transfer_report.get("effective_update_preservation", "n/a")
+            ),
+        }
+        if split == "test":
+            out["test_num_examples"] = int(n_examples)
+        else:
+            out["val_num_examples"] = int(n_examples)
+        if self.current_rank_config is not None:
+            out["projection_rank_config_json"] = json.dumps(
+                dict(self.current_rank_config), sort_keys=True
+            )
+        if transfer_report.get("target_ranks"):
+            out["projection_target_ranks_json"] = json.dumps(
+                transfer_report["target_ranks"], sort_keys=True
+            )
+        if transfer_report.get("source_ranks"):
+            out["projection_source_ranks_json"] = json.dumps(
+                transfer_report["source_ranks"], sort_keys=True
+            )
+        for key in (
+            TEACHER_FORCED_LEGACY_1829_KEY,
+            TEACHER_FORCED_PAD_REPLACEMENT_KEY,
+        ):
+            if key in results:
+                out[key] = float(results[key])
+            elif f"eval_{key}" in results:
+                out[key] = float(results[f"eval_{key}"])
         gen_score = float(generation_metrics[GENERATION_ROUGE_KEY])
-        results[GENERATION_ROUGE_KEY] = gen_score
-        results["eval_rougeL"] = gen_score
-        results["generation_config"] = generation_metrics.get("generation_config")
+        out[GENERATION_ROUGE_KEY] = gen_score
+        out["eval_rougeL"] = gen_score
+        out["generation_config_json"] = generation_metrics.get(
+            "generation_config_json", self._generation_config().to_json()
+        )
+        if scope == METRIC_SCOPE_CLIENT_PROJECTION:
+            out["scope_note"] = (
+                "Scores reflect a client-rank projection of global adapter parameters; "
+                "not a local pre-aggregation model and not necessarily the full global adapter."
+            )
         if self.client_config:
-            results["mode"] = "carbon_aware" if self.carbon_aware_enabled else "traditional"
+            out["mode"] = "carbon_aware" if self.carbon_aware_enabled else "traditional"
 
-        return float(results["eval_loss"]), test_n, results
+        return float(out["eval_loss"]), n_examples, flower_safe_metrics(out)
 
 
 def client_fn(context: Context) -> LoRAClient:

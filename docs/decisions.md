@@ -100,26 +100,28 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Primary quality metric is prompt-only `generation_rougeL` with explicit `GenerationEvalConfig`. Keep recovered argmax-over-logits ROUGE as `teacher_forced_argmax_rougeL` only; never silently reinterpret historical teacher-forced scores as generation ROUGE. |
-| **Reason** | Audit found the recovered path was teacher-forced, while write-ups often imply generation-based ROUGE-L. |
+| **Decision** | Primary quality metric is prompt-only `generation_rougeL` with explicit `GenerationEvalConfig`. Continuations are sliced at padded `input_ids.shape[1]`. Prompts are built from instruction/input only (structural separation; no substring rejection). Generation runs under temporary `eval()` with RNG restore after optional seeding. Teacher-forced scores use explicit variants: `teacher_forced_argmax_rougeL_legacy_1829` (replacement token **1829**) and `teacher_forced_argmax_rougeL_pad_replacement`. These are not claimed comparable to each other or to generation ROUGE. |
+| **Reason** | Audit found the recovered path was teacher-forced; first M1B checkpoint also mis-sliced left-padded batches and used a brittle substring leak check. |
 | **Original behaviour** | `np.argmax` on trainer logits with opaque label fill `1829`. |
-| **Historical reproduction** | Must report teacher-forced scores under the teacher-forced name if comparing to recovered logs that used that path. |
+| **Historical reproduction** | Use the legacy-1829 variant only when claiming recovered metric behaviour. |
 | **Corrected experiments** | Use generation protocol; document settings (max_new_tokens, sampling, seed). |
+| **Evidence** | Helper suite **65 passed**; Flower `serde.metrics_to_proto` round-trip for Scalar metrics. |
 | **Unresolved** | Exact generation hyperparameters used in any external manuscript figures. |
 
 ## D11 — Validation / test / global metric scope (M1B)
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Validation split drives early stopping and checkpoint selection (local pre-aggregation). Test split is reserved for final evaluation. Global aggregated-adapter scores require `evaluate_global_adapter` on a documented held-out set and rank/config; averaged local scores are labelled `local_pre_aggregation_average` and are not global performance. Metric aggregation skips missing keys and weights by relevant eval/train counts. |
-| **Reason** | Prevent train/val leakage into “test” claims and prevent local averages being misread as global-adapter quality. |
+| **Decision** | Validation is the default Flower evaluation split and drives early stopping. Test evaluation requires an explicit config action (`final_test` / `evaluate_on_test` / `eval_split=test`). After loading global parameters, scope is `client_rank_projection_of_global_adapter` unless exact same-rank transfer with verified `s*B@A` preservation justifies `global_aggregated_adapter`. Averaged local scores remain `local_pre_aggregation_average`. Metric aggregation skips missing keys and weights by relevant eval/train counts. Flower metrics must be Scalar-compatible (`generation_config_json` string). |
+| **Reason** | Prevent silent test use and prevent projected global adapters being mislabelled as local or full-global models. |
 | **Unresolved** | Wiring of production server-round global eval to recovered held-out corpora (assets still missing). |
 
 ## D12 — Adapter transfer and PEFT rank changes (M1B)
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Validate names/order/counts/shapes/scaling on transfers. Same-rank round trips must match values. Heterogeneous transfers truncate or zero-pad with an explicit report; truncation does **not** preserve the full LoRA update. PEFT `update_layer` **replaces** adapter modules (weights not preserved). On adaptation failure, fail the federated round rather than report an unapplied rank. |
-| **Reason** | Audit risk on rank transitions; peft≥0.22 recreates `lora_A`/`lora_B` inside `update_layer`. |
+| **Decision** | Report tensor modes (`exact_tensor_transfer` / `zero_padding` / `truncation`) separately from effective-update preservation (`s*B@A`). Never claim preservation from shape checks alone; include source/target ranks and scalings. Named source schema checks detect equal-shaped reordered tensors; Flower positional NDArrays transfers are labelled `unverified_positional`. PEFT `update_layer` **replaces** adapter modules. On adaptation failure, fail the federated round. Do **not** introduce silent scaling compensation; `padded_factor_avg` mathematics unchanged. |
+| **Reason** | First M1B checkpoint over-claimed `preserves_full_update` from shapes and lacked name/schema guards. |
 | **Original behaviour** | Best-effort truncate/pad in `set_parameters`; `modify_lora_layers` used a pre-0.22-style `update_layer` call and swallowed failures as `False`. |
+| **Evidence** | Tiny deterministic nonzero A/B `s*B@A` tests; reorder schema rejection; truncation/zero-pad preservation negatives. |
 | **Unresolved** | Whether corrected experiments should re-init or warm-start after rank changes under a named policy. |

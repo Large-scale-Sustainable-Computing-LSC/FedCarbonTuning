@@ -357,25 +357,37 @@ def modify_lora_layers(
     )
 
 
-def set_parameters(model, parameters: NDArrays) -> Dict:
+def set_parameters(
+    model,
+    parameters: NDArrays,
+    *,
+    source_names: Optional[List[str]] = None,
+    source_snapshot=None,
+) -> Dict:
     """Set model parameters from NumPy arrays with explicit rank-transfer semantics.
 
-    Rank reduction truncates factors and does **not** preserve the full update.
-    Rank expansion zero-pads new directions. Returns a transfer report.
+    When ``source_names`` is omitted (typical Flower NDArrays path), the transfer
+    is labelled ``unverified_positional``. Named schema checks catch equal-shaped
+    reordered tensors. Returns a fidelity report (modes + s*B@A assessment).
     """
     from flowertune_flexlora.adapter_transfer import set_parameters_with_transfer_report
 
-    return set_parameters_with_transfer_report(model, parameters)
+    return set_parameters_with_transfer_report(
+        model,
+        parameters,
+        source_names=source_names,
+        source_snapshot=source_snapshot,
+    )
 
 
 def get_parameters(model) -> NDArrays:
-    """Get model parameters as list of NumPy arrays.
-    
-    Args:
-        model: Model to extract parameters from
-        
-    Returns:
-        List of NumPy arrays representing model parameters
-    """
+    """Get model parameters as list of NumPy arrays (positional; names not on wire)."""
     state_dict = get_peft_model_state_dict(model)
     return [val.cpu().numpy() for _, val in state_dict.items()]
+
+
+def get_named_parameters(model):
+    """Return ``(names, ndarrays)`` for schema-verified transfers."""
+    from flowertune_flexlora.adapter_transfer import get_parameters_with_names
+
+    return get_parameters_with_names(model)

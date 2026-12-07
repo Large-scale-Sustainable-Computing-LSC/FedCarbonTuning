@@ -4,15 +4,18 @@ Two metric families are kept distinct:
 
 - ``teacher_forced_argmax_rougeL`` — recovered historical path (argmax over
   teacher-forced logits). Do not reinterpret those scores as generation ROUGE.
-- ``generation_rougeL`` — prompt-only ``model.generate`` with references held
-  out of the generation input; only continuation tokens are decoded/scored.
+- ``generation_rougeL`` — prompt-only ``model.generate``; references are held
+  out structurally (prompt builder never consumes output/reference fields).
 
-Metric labels must state whether scores describe local pre-aggregation models
-or the aggregated global adapter.
+Metric labels must state model scope accurately. A client-rank projection of a
+global adapter is neither a local pre-aggregation model nor necessarily the
+full global adapter.
 """
 
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -22,9 +25,17 @@ import torch
 
 METRIC_SCOPE_LOCAL_PRE_AGG = "local_pre_aggregation"
 METRIC_SCOPE_GLOBAL_ADAPTER = "global_aggregated_adapter"
+METRIC_SCOPE_CLIENT_PROJECTION = "client_rank_projection_of_global_adapter"
 
 TEACHER_FORCED_ROUGE_KEY = "teacher_forced_argmax_rougeL"
+TEACHER_FORCED_LEGACY_1829_KEY = "teacher_forced_argmax_rougeL_legacy_1829"
+TEACHER_FORCED_PAD_REPLACEMENT_KEY = "teacher_forced_argmax_rougeL_pad_replacement"
 GENERATION_ROUGE_KEY = "generation_rougeL"
+
+# Recovered historical ignore-label replacement used in the original code path.
+LEGACY_IGNORE_REPLACEMENT_TOKEN_ID = 1829
+
+FINAL_TEST_CONFIG_KEYS = ("final_test", "evaluate_on_test", "eval_split")
 
 
 class EvaluationError(ValueError):
@@ -48,6 +59,9 @@ class GenerationEvalConfig:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), sort_keys=True)
 
     def generate_kwargs(self, tokenizer) -> Dict[str, Any]:
         pad_id = self.pad_token_id
@@ -77,7 +91,7 @@ class GenerationEvalConfig:
 
 @dataclass
 class GenerationExample:
-    """Prompt/reference pair with the reference kept out of generation inputs."""
+    """Prompt/reference pair; reference is never fed to the prompt builder."""
 
     prompt: str
     reference: str
@@ -96,8 +110,9 @@ class EvaluationReport:
     generation_config: Optional[Dict[str, Any]] = None
     adapter_rank_config: Optional[Dict[str, int]] = None
     notes: List[str] = field(default_factory=list)
+    transfer_semantics: Optional[str] = None
 
-    def as_metrics_dict(self) -> Dict[str, Any]:
+    def as_metrics_dict(self, *, flower_safe: bool = False) -> Dict[str, Any]:
         out: Dict[str, Any] = {
             **self.metrics,
             "eval_num_examples": int(self.num_examples),
@@ -106,11 +121,32 @@ class EvaluationReport:
             "eval_metric_family": self.metric_family,
         }
         if self.generation_config is not None:
-            out["generation_config"] = dict(self.generation_config)
+            if flower_safe:
+                out["generation_config_json"] = json.dumps(
+                    self.generation_config, sort_keys=True
+                )
+            else:
+                out["generation_config"] = dict(self.generation_config)
+                out["generation_config_json"] = json.dumps(
+                    self.generation_config, sort_keys=True
+                )
         if self.adapter_rank_config is not None:
-            out["eval_adapter_rank_config"] = dict(self.adapter_rank_config)
+            if flower_safe:
+                out["eval_adapter_rank_config_json"] = json.dumps(
+                    self.adapter_rank_config, sort_keys=True
+                )
+            else:
+                out["eval_adapter_rank_config"] = dict(self.adapter_rank_config)
+                out["eval_adapter_rank_config_json"] = json.dumps(
+                    self.adapter_rank_config, sort_keys=True
+                )
+        if self.transfer_semantics is not None:
+            out["transfer_semantics"] = self.transfer_semantics
         if self.notes:
-            out["eval_notes"] = list(self.notes)
+            if flower_safe:
+                out["eval_notes_json"] = json.dumps(list(self.notes))
+            else:
+                out["eval_notes"] = list(self.notes)
         return out
 
 
@@ -120,17 +156,13 @@ def build_prompt_only_text(
     *,
     prompter,
 ) -> str:
-    """Build generation prompt without the reference answer."""
+    """Build generation prompt from instruction/input only.
+
+    Never accepts or forwards ``output`` / ``reference`` / ``label`` fields.
+    Structural separation is the guarantee; substring overlap with a reference
+    is allowed when the answer also appears in instruction/input/labels.
+    """
     return prompter.generate_prompt(instruction, input_text or None, label=None)
-
-
-def assert_reference_not_in_prompt(prompt: str, reference: str) -> None:
-    """Fail if a non-empty reference appears inside the prompt string."""
-    if reference and reference in prompt:
-        raise EvaluationError(
-            "Reference answer leaked into generation prompt; "
-            "prompt-only generation forbids reference text in inputs"
-        )
 
 
 def examples_from_instruction_records(
@@ -138,14 +170,14 @@ def examples_from_instruction_records(
     *,
     prompter,
 ) -> List[GenerationExample]:
-    """Convert instruction/input/output records into prompt-only examples."""
+    """Convert records to prompt-only examples without consuming references."""
     examples: List[GenerationExample] = []
     for idx, row in enumerate(records):
         instruction = str(row.get("instruction", ""))
         input_text = str(row.get("input", "") or "")
+        # Reference is read for scoring only; never passed to the prompt builder.
         reference = str(row.get("output", row.get("reference", "")))
         prompt = build_prompt_only_text(instruction, input_text, prompter=prompter)
-        assert_reference_not_in_prompt(prompt, reference)
         examples.append(
             GenerationExample(
                 prompt=prompt,
@@ -158,20 +190,24 @@ def examples_from_instruction_records(
 
 def slice_continuation_token_ids(
     full_sequences: torch.Tensor,
-    prompt_lengths: Sequence[int],
+    input_seq_len: int,
 ) -> List[List[int]]:
-    """Keep only newly generated tokens after each prompt."""
+    """Slice decoder-only batched generate outputs after the encoded input width.
+
+    For left-padded batches, ``input_ids.shape[1]`` includes the padded prefix.
+    Continuations must start at that common width so no input (or pad) tokens
+    remain. Unpadded token counts are descriptive metadata only and must not be
+    used as the slice index.
+    """
     if full_sequences.dim() != 2:
         raise EvaluationError("Expected generate() output shape [batch, seq]")
-    if len(prompt_lengths) != full_sequences.shape[0]:
-        raise EvaluationError("prompt_lengths must match batch size")
-
-    continuations: List[List[int]] = []
-    for row, prompt_len in zip(full_sequences.tolist(), prompt_lengths):
-        if prompt_len < 0 or prompt_len > len(row):
-            raise EvaluationError(f"Invalid prompt length {prompt_len} for sequence length {len(row)}")
-        continuations.append(row[prompt_len:])
-    return continuations
+    if input_seq_len < 0:
+        raise EvaluationError(f"Invalid input_seq_len {input_seq_len}")
+    if input_seq_len > full_sequences.shape[1]:
+        raise EvaluationError(
+            f"input_seq_len {input_seq_len} exceeds generated length {full_sequences.shape[1]}"
+        )
+    return [row[input_seq_len:] for row in full_sequences.tolist()]
 
 
 def decode_continuations(
@@ -217,12 +253,7 @@ def teacher_forced_argmax_predictions(
     ignore_label_id: int = -100,
     replacement_token_id: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Recovered teacher-forced argmax path (historical metric only).
-
-    Replaces ignored labels with ``replacement_token_id`` before decode, matching
-    the recovered behaviour of substituting a constant for ``-100``. The constant
-    is explicit here (default pad/0) rather than the opaque historical ``1829``.
-    """
+    """Teacher-forced argmax path with an explicit ignore-label replacement."""
     labels = np.array(label_ids, copy=True)
     labels[labels == ignore_label_id] = replacement_token_id
     pred_ids = np.argmax(predictions, axis=-1)
@@ -236,19 +267,73 @@ def compute_teacher_forced_argmax_rouge(
     *,
     ignore_label_id: int = -100,
     replacement_token_id: Optional[int] = None,
-) -> float:
-    """Compute the recovered teacher-forced metric under its own name."""
-    if replacement_token_id is None:
-        replacement_token_id = getattr(tokenizer, "pad_token_id", 0) or 0
+    variant: str = "pad_replacement",
+) -> Tuple[str, float]:
+    """Compute teacher-forced ROUGE under an explicitly named variant.
+
+    Variants
+    --------
+    ``legacy_1829``
+        Recovered historical behaviour using replacement token **1829**.
+        Named separately; scores are not claimed directly comparable to
+        generation ROUGE or to the pad-replacement variant.
+    ``pad_replacement``
+        Uses ``tokenizer.pad_token_id`` (or 0). Different variant; do not imply
+        historical scores remain directly comparable.
+    """
+    if variant == "legacy_1829":
+        replacement = LEGACY_IGNORE_REPLACEMENT_TOKEN_ID
+        key = TEACHER_FORCED_LEGACY_1829_KEY
+    elif variant == "pad_replacement":
+        if replacement_token_id is None:
+            replacement = getattr(tokenizer, "pad_token_id", 0) or 0
+        else:
+            replacement = int(replacement_token_id)
+        key = TEACHER_FORCED_PAD_REPLACEMENT_KEY
+    else:
+        raise EvaluationError(f"Unknown teacher-forced variant: {variant}")
+
     pred_ids, labels = teacher_forced_argmax_predictions(
         predictions,
         label_ids,
         ignore_label_id=ignore_label_id,
-        replacement_token_id=replacement_token_id,
+        replacement_token_id=replacement,
     )
     pred_str = tokenizer.batch_decode(pred_ids, skip_special_tokens=True)
     label_str = tokenizer.batch_decode(labels, skip_special_tokens=True)
-    return compute_rouge_l(pred_str, label_str)
+    return key, float(compute_rouge_l(pred_str, label_str))
+
+
+@contextmanager
+def temporary_eval_mode(model):
+    """Enter ``eval()`` and restore the prior training/eval state afterward."""
+    was_training = bool(model.training)
+    model.eval()
+    try:
+        yield
+    finally:
+        model.train(was_training)
+
+
+@contextmanager
+def temporary_torch_rng(seed: Optional[int]):
+    """Optionally seed Torch RNG and always restore prior CPU/CUDA RNG state."""
+    if seed is None:
+        yield
+        return
+    cpu_state = torch.get_rng_state()
+    cuda_state = None
+    if torch.cuda.is_available():
+        cuda_state = torch.cuda.get_rng_state_all()
+    try:
+        torch.manual_seed(int(seed))
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(int(seed))
+        yield
+    finally:
+        torch.set_rng_state(cpu_state)
+        if cuda_state is not None:
+            torch.cuda.set_rng_state_all(cuda_state)
 
 
 @torch.inference_mode()
@@ -259,40 +344,91 @@ def generate_continuations(
     config: GenerationEvalConfig,
     *,
     device: Optional[torch.device] = None,
-) -> Tuple[List[str], List[List[int]], List[int]]:
-    """Generate continuations from prompt-only inputs."""
+) -> Tuple[List[str], List[List[int]], Dict[str, Any]]:
+    """Generate continuations from prompt-only inputs.
+
+    Returns ``(texts, continuation_ids, meta)`` where ``meta`` includes
+    ``input_seq_len`` (slice index) and ``unpadded_prompt_lengths`` (metadata).
+    """
     if not prompts:
         raise EvaluationError("No prompts provided for generation")
 
     if device is None:
         device = next(model.parameters()).device
 
-    if config.seed is not None:
-        torch.manual_seed(int(config.seed))
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(int(config.seed))
-
-    # Left padding is required so prompt_lengths align with generate outputs.
     padding_side = getattr(tokenizer, "padding_side", "right")
     tokenizer.padding_side = "left"
     try:
-        encoded = tokenizer(
-            list(prompts),
-            return_tensors="pt",
-            padding=True,
-            truncation=True,
-        )
-        encoded = {k: v.to(device) for k, v in encoded.items()}
-        attention = encoded["attention_mask"]
-        prompt_lengths = attention.sum(dim=1).tolist()
+        with temporary_eval_mode(model), temporary_torch_rng(config.seed):
+            encoded = tokenizer(
+                list(prompts),
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+            )
+            encoded = {k: v.to(device) for k, v in encoded.items()}
+            input_ids = encoded["input_ids"]
+            attention = encoded["attention_mask"]
+            input_seq_len = int(input_ids.shape[1])
+            unpadded_prompt_lengths = attention.sum(dim=1).tolist()
 
-        gen_kwargs = config.generate_kwargs(tokenizer)
-        outputs = model.generate(**encoded, **gen_kwargs)
-        continuation_ids = slice_continuation_token_ids(outputs, prompt_lengths)
-        texts = decode_continuations(tokenizer, continuation_ids)
-        return texts, continuation_ids, prompt_lengths
+            gen_kwargs = config.generate_kwargs(tokenizer)
+            outputs = model.generate(**encoded, **gen_kwargs)
+            # Slice at padded encoded width, not unpadded lengths.
+            continuation_ids = slice_continuation_token_ids(outputs, input_seq_len)
+            texts = decode_continuations(tokenizer, continuation_ids)
+            meta = {
+                "input_seq_len": input_seq_len,
+                "unpadded_prompt_lengths": unpadded_prompt_lengths,
+                "batch_size": len(prompts),
+            }
+            return texts, continuation_ids, meta
     finally:
         tokenizer.padding_side = padding_side
+
+
+def resolve_eval_split(config: Optional[Mapping[str, Any]]) -> str:
+    """Resolve evaluation split from an explicit config action.
+
+    Default is ``validation``. Test-set evaluation requires an explicit action:
+    ``final_test=true``, ``evaluate_on_test=true``, or ``eval_split=test``.
+    """
+    if not config:
+        return "validation"
+    if str(config.get("eval_split", "")).lower() == "test":
+        return "test"
+    for key in ("final_test", "evaluate_on_test"):
+        value = config.get(key)
+        if isinstance(value, bool) and value:
+            return "test"
+        if isinstance(value, str) and value.lower() in {"1", "true", "yes"}:
+            return "test"
+        if value in (1, 1.0):
+            return "test"
+    return "validation"
+
+
+def resolve_model_scope(
+    *,
+    loaded_global_parameters: bool,
+    transfer_report: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Label evaluation scope from whether global params were projected locally."""
+    if not loaded_global_parameters:
+        return METRIC_SCOPE_LOCAL_PRE_AGG
+    if transfer_report is None:
+        return METRIC_SCOPE_CLIENT_PROJECTION
+    semantics = str(transfer_report.get("effective_update_preservation", "unknown"))
+    modes = transfer_report.get("modes", {})
+    mode_values = set(modes.values()) if isinstance(modes, dict) else set()
+    if (
+        mode_values
+        and mode_values <= {"exact_tensor_transfer"}
+        and semantics == "effective_update_preserved"
+    ):
+        # Exact same-rank load with verified s*B@A preservation.
+        return METRIC_SCOPE_GLOBAL_ADAPTER
+    return METRIC_SCOPE_CLIENT_PROJECTION
 
 
 def evaluate_generation_rouge(
@@ -306,17 +442,20 @@ def evaluate_generation_rouge(
     adapter_rank_config: Optional[Dict[str, int]] = None,
     device: Optional[torch.device] = None,
     batch_size: int = 2,
+    transfer_semantics: Optional[str] = None,
 ) -> EvaluationReport:
     """Prompt-only generation ROUGE-L with explicit scope/split labelling."""
-    if scope not in {METRIC_SCOPE_LOCAL_PRE_AGG, METRIC_SCOPE_GLOBAL_ADAPTER}:
+    allowed_scopes = {
+        METRIC_SCOPE_LOCAL_PRE_AGG,
+        METRIC_SCOPE_GLOBAL_ADAPTER,
+        METRIC_SCOPE_CLIENT_PROJECTION,
+    }
+    if scope not in allowed_scopes:
         raise EvaluationError(f"Unknown evaluation scope: {scope}")
     if split not in {"validation", "test", "held_out", "synthetic"}:
         raise EvaluationError(f"Unknown evaluation split label: {split}")
     if not examples:
         raise EvaluationError("Generation evaluation requires examples")
-
-    for ex in examples:
-        assert_reference_not_in_prompt(ex.prompt, ex.reference)
 
     predictions: List[str] = []
     references: List[str] = [ex.reference for ex in examples]
@@ -331,9 +470,9 @@ def evaluate_generation_rouge(
 
     score = compute_rouge_l(predictions, references)
     notes = [
-        "References were held out of generation inputs.",
-        "Only continuation tokens after the prompt were decoded and scored.",
-        f"Do not compare directly to historical {TEACHER_FORCED_ROUGE_KEY} scores.",
+        "Generation prompts are built from instruction/input only (structural separation).",
+        "Continuations are sliced at encoded input_ids.shape[1] (includes left padding).",
+        f"Do not compare directly to historical teacher-forced scores ({TEACHER_FORCED_LEGACY_1829_KEY}).",
     ]
     return EvaluationReport(
         metrics={GENERATION_ROUGE_KEY: round(score, 4)},
@@ -344,6 +483,7 @@ def evaluate_generation_rouge(
         generation_config=config.to_dict(),
         adapter_rank_config=adapter_rank_config,
         notes=notes,
+        transfer_semantics=transfer_semantics,
     )
 
 
@@ -356,17 +496,16 @@ def evaluate_global_adapter(
     adapter_rank_config: Optional[Dict[str, int]] = None,
     held_out_split_label: str = "held_out",
     parameters: Optional[Sequence] = None,
+    source_param_names: Optional[Sequence[str]] = None,
     device: Optional[torch.device] = None,
 ) -> Dict[str, Any]:
-    """Explicit evaluation path for the aggregated global adapter.
-
-    Callers must supply a held-out dataset and document the evaluation
-    rank/configuration. Averaged local client scores must not be substituted.
-    """
+    """Explicit evaluation path for the aggregated global adapter."""
+    transfer_semantics = None
     if parameters is not None:
         from flowertune_flexlora.models import set_parameters
 
-        set_parameters(model, parameters)
+        report = set_parameters(model, parameters, source_names=source_param_names)
+        transfer_semantics = str(report.get("effective_update_preservation", "unknown"))
     if generation_config is None:
         generation_config = GenerationEvalConfig()
     if device is None:
@@ -387,8 +526,9 @@ def evaluate_global_adapter(
         split=split,
         adapter_rank_config=adapter_rank_config,
         device=device,
+        transfer_semantics=transfer_semantics,
     )
-    metrics = report.as_metrics_dict()
+    metrics = report.as_metrics_dict(flower_safe=True)
     metrics["global_adapter_evaluation"] = True
     metrics["note"] = (
         "Scores describe the aggregated global adapter on the supplied held-out set; "
@@ -397,18 +537,31 @@ def evaluate_global_adapter(
     return metrics
 
 
+def flower_safe_metrics(metrics: Mapping[str, Any]) -> Dict[str, Any]:
+    """Coerce a metrics mapping to Flower ``Scalar``-compatible values only."""
+    out: Dict[str, Any] = {}
+    for key, value in metrics.items():
+        if isinstance(value, bool):
+            out[key] = value
+        elif isinstance(value, (bytes, float, int, str)):
+            out[key] = value
+        elif isinstance(value, (dict, list, tuple)):
+            json_key = key if key.endswith("_json") else f"{key}_json"
+            out[json_key] = json.dumps(value)
+        elif value is None:
+            continue
+        else:
+            out[key] = str(value)
+    return out
+
+
 def weighted_metric_average(
     entries: Sequence[Tuple[int, Mapping[str, Any]]],
     metric_keys: Optional[Iterable[str]] = None,
     *,
     example_count_key: str = "eval_num_examples",
 ) -> Dict[str, float]:
-    """Weight metrics by relevant evaluation counts; skip missing keys.
-
-    Unlike treating absent metrics as zero, a metric is aggregated only over
-    clients that reported it, using each client's evaluation sample count when
-    available (falling back to the tuple's ``num_examples``).
-    """
+    """Weight metrics by relevant evaluation counts; skip missing keys."""
     if not entries:
         return {}
 

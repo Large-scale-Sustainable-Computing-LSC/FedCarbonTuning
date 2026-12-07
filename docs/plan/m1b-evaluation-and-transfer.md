@@ -2,7 +2,8 @@
 
 **Branch:** `fix/m1b-evaluation-and-transfer`  
 **Starts from:** M1A correction checkpoint `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75`  
-**Status:** Implementation checkpoint (not milestone acceptance)
+**Status:** Correction checkpoint after first review (not milestone acceptance)  
+**First checkpoint:** `45f2130d7b8129d10b26135e03fc3ca0830a5437`
 
 ## Scope
 

@@ -12,7 +12,7 @@ This repository continues work on carbon-aware federated fine-tuning: clients ad
 |-----------|--------|
 | **M0** — recovery and static audit | Accepted (`a2bd703` docs on `audit/reproduction-baseline`) |
 | **M1A** — reactive runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / Flower simulation / GPU training still unvalidated |
-| **M1B** — trustworthy evaluation + adapter transfer | Implementation checkpoint on `fix/m1b-evaluation-and-transfer` (unit-tested; **not** milestone acceptance) |
+| **M1B** — trustworthy evaluation + adapter transfer | Correction checkpoint on `fix/m1b-evaluation-and-transfer` (unit-tested; **not** milestone acceptance) |
 | Reproduction (full training / paper assets) | **Not passed** — original experiment artifacts still missing |
 | Thesis virtual-time reproduction | **Blocked** — missing Max Luttikhuizen source/assets |
 | Corrected integrated-paper experiments | Planned (later) |
