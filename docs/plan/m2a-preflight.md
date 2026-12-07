@@ -1,7 +1,7 @@
 # M2A — Execution-host preflight
 
 **Branch:** `plan/m2a-experiment-readiness`  
-**Status:** Tooling checkpoint (pending review). Does **not** claim GPU readiness from the helper-test CPU workstation.
+**Status:** Tooling checkpoint `ed217fecd77181946a0294fad2e6379f48d3ed76` (pending review). Does **not** claim GPU readiness from the helper-test CPU workstation.
 
 ## Copyable command
 

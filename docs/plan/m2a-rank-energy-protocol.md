@@ -2,7 +2,7 @@
 
 **Branch:** `plan/m2a-experiment-readiness`  
 **Starts from:** Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d`  
-**Status:** Protocol checkpoint (pending review). **No calibration runs authorised by this document.**
+**Status:** Protocol checkpoint `ed217fecd77181946a0294fad2e6379f48d3ed76` (pending review). **No calibration runs authorised by this document.**
 
 **Attribution:** Rank patterns and reactive carbon-aware LoRA framework — Xinyu Jiang. Predictive-deferral / fixed-threshold thesis contribution — Max Luttikhuizen (source absent; not implemented here). Continuation maintainership — Adnan Tahir.
 

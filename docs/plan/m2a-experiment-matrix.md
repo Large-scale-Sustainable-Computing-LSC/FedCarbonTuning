@@ -2,7 +2,7 @@
 
 **Branch:** `plan/m2a-experiment-readiness`  
 **Starts from:** Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d`  
-**Status:** Specification checkpoint (pending review). **Not execution. Not thesis implementation.**
+**Status:** Specification checkpoint `ed217fecd77181946a0294fad2e6379f48d3ed76` (pending review). **Not execution. Not thesis implementation.**
 
 **Attribution:** Reactive relative ranks — Xinyu Jiang. Predictive deferral / fixed thresholds / virtual-time thesis design — Max Luttikhuizen (source absent). Continuation — Adnan Tahir.
 

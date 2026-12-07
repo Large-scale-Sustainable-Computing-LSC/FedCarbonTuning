@@ -68,6 +68,7 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M1C implementation checkpoint | `65bde8f9a84ef0113a44518818ea422cea233c02` | Verified exchange + SuperLink smoke |
 | M1C correction checkpoint | `1992605d79cbc54e2e3fa00e08700d874f66d3ed` | Naming, eval scope labels, evidence sanitise |
 | M1C reviewed tip (M2A start) | `837e60039679f7e8218074e2bf8e5d6885b1ac9d` | Status/evidence SHA record; **accepted for CPU infra scope only** |
+| M2A readiness checkpoint | `ed217fecd77181946a0294fad2e6379f48d3ed76` | Protocol, manifest, preflight, matrix (**pending review**) |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M2A):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.

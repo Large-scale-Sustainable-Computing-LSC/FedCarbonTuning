@@ -2,7 +2,7 @@
 
 **Branch:** `plan/m2a-experiment-readiness`  
 **Starts from:** Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d`  
-**Status:** Manifest checkpoint (pending review). **No downloads or silent substitutions in M2A.**
+**Status:** Manifest checkpoint `ed217fecd77181946a0294fad2e6379f48d3ed76` (pending review). **No downloads or silent substitutions in M2A.**
 
 **Attribution:** Original reactive framework assets — Xinyu Jiang lineage. Thesis assets / BANC / deferral logs — Max Luttikhuizen (**absent**). Continuation maintainership — Adnan Tahir.
 
