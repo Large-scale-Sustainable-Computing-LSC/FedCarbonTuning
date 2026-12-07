@@ -55,17 +55,42 @@ publisher = "xinyu"
 serverapp = "flowertune_flexlora.server_app:app"
 clientapp = "flowertune_flexlora.client_app:app"
 
-[tool.flwr.federations]
-default = "local-simulation"  
 
-[tool.flwr.federations.local-simulation]
-options.num-supernodes = 3
-options.backend.client-resources.num-cpus = 18
-options.backend.client-resources.num-gpus = 0.3
+#######################################################################
+# CONFIGURATION MIGRATION NOTICE:
+#
+# What was previously called "federation config" for SuperLink
+# connections in pyproject.toml has been renamed and moved.
+#
+# These settings are now **SuperLink connection configuration**
+# and are defined in the Flower configuration file.
+#
+# The entries below are commented out intentionally and are kept
+# only as a migration reference.
+#
+# Docs: https://flower.ai/docs/framework/ref-flower-configuration.html
+#######################################################################
+
+# [tool.flwr.federations]
+# default = "local-simulation"  
+
+# [tool.flwr.federations.local-simulation]
+# options.num-supernodes = 3
+# options.backend.client-resources.num-cpus = 18
+# options.backend.client-resources.num-gpus = 0.3
+
+# # Local SuperLink/SuperNode deployment (M1C smoke fallback when Ray simulation unavailable)
+# [tool.flwr.federations.local-deployment]
+# address = "127.0.0.1:9093"
+# insecure = true
 
 [tool.flwr.app.config]
 # Model settings
 model.name = "datajuicer/LLaMA-1B-dj-refine-150B"
+# M1C smoke: set model.backend = "tiny_local" (no HF download). Default remains huggingface.
+model.backend = "huggingface"
+model.torch_dtype = "bfloat16"
+model.device_map = "auto"
 # model.quantization = 8
 model.gradient_checkpointing = true
 model.lora.peft_lora_r = 8
@@ -77,6 +102,13 @@ model.baseline = "flexlora"
 # model.lora.target_modules = ["q_proj", "v_proj", "k_proj", "o_proj", "gate_proj", "down_proj", "up_proj"]
 model.lora.target_modules = "q_proj,v_proj,k_proj,o_proj,gate_proj,down_proj,up_proj"
 model.lora.lora_dropout = 0.05
+# Optional tiny_local sizing (used only when model.backend = tiny_local)
+model.tiny.hidden_size = 32
+model.tiny.num_hidden_layers = 2
+model.tiny.num_attention_heads = 4
+model.tiny.intermediate_size = 64
+model.tiny.max_position_embeddings = 128
+model.tiny.seed = 0
 
 # Custom LoRA rank configuration
 model.lora.custom_config.0 = "Type_3"
@@ -131,12 +163,17 @@ early_stop.patience = 3
 # Federated learning settings
 num-server-rounds = 20
 num-clients = 3
+min-fit-clients = 2
+min-available-clients = 2
+min-evaluate-clients = 2
 
 api-base-url = "http://localhost:8000"
 carbon-aware-enabled = false
+# Verified named adapter exchange is default. Legacy positional is explicit opt-in only.
+allow-unverified-positional = false
 
 # Runtime foundation (M1A): seeding + clock mode. fixed mode requires an ISO UTC stamp.
 runtime.seed = 42
 runtime.clock_mode = "wall"
-# runtime.fixed_utc_timestamp = "2024-07-10T18:00:00+00:00"
+runtime.fixed_utc_timestamp = "2024-07-10T18:00:00+00:00"
 runtime.assumed-power-w = 100.0

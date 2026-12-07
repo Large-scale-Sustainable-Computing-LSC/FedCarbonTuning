@@ -25,15 +25,17 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 
 | Item | Value |
 |------|-------|
-| Current milestone | **M1B — trustworthy evaluation and adapter-transfer validation** |
-| Review status | **Pending review** (correction checkpoint after first M1B review findings) |
-| Implementation branch | `fix/m1b-evaluation-and-transfer` |
+| Current milestone | **M1C — integrated CPU smoke test and verified adapter exchange** |
+| Review status | **Pending review** (implementation checkpoint; not milestone acceptance) |
+| Implementation branch | `fix/m1c-integrated-smoke` |
+| Starts from | M1B correction `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b` |
 | Do not merge to `main` until review acceptance | Yes |
 | M1A | **Accepted for runtime foundations only** (`cfe2e4ea56a0c8a796bc97321240c91d0ff72d75`) |
+| M1B | **Accepted for integration** (helper corrections; unit-tested at `f0b21bf`) — full Flower validation deferred to M1C |
 
-### Document conflict resolved earlier
+### Document conflict note
 
-Prior text said “Do not begin M1B until [M1A] accepted” and listed M1B only as asset recovery. Authorised continuation accepts M1A for **runtime foundations only** and defines **M1B** as evaluation + adapter-transfer work. Asset recovery remains a separate blocker.
+Prior text listed M1B as pending review / “do not start next work.” Authorised continuation explicitly started **M1C** from `f0b21bf` and marked M1B helper corrections accepted for integration. Plan-track **M1-C** (corrected experiment cards) remains a separate later track and is **not** this smoke milestone.
 
 ---
 
@@ -44,11 +46,12 @@ Prior text said “Do not begin M1B until [M1A] accepted” and listed M1B only 
 | Original recovered baseline | `bf0618d606d88de50bca6da6e2f40a0d65218b98` | Jiang application code + license merge |
 | M0 documentation checkpoint | `a2bd703b57718f16c0a61fffecaecaf64f0b974a` | Public audit/docs on `audit/reproduction-baseline` |
 | M1A first checkpoint | `16984fd025404b8da5c5939100176e0d8ed869fb` | Initial runtime foundations |
-| M1A correction / accepted runtime foundations | `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75` | Review corrections; M1B start point |
-| M1B first checkpoint | `45f2130d7b8129d10b26135e03fc3ca0830a5437` | Initial evaluation + transfer implementation |
+| M1A correction / accepted runtime foundations | `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75` | Review corrections |
+| M1B first checkpoint | `45f2130d7b8129d10b26135e03fc3ca0830a5437` | Initial evaluation + transfer |
+| M1B correction / integration baseline | `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b` | M1C start point |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
-**Outstanding (separate from M1B):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only. Not folded into M1B commits.
+**Outstanding (separate from M1C):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only. Not folded into M1C commits.
 
 ---
 
@@ -56,47 +59,40 @@ Prior text said “Do not begin M1B until [M1A] accepted” and listed M1B only 
 
 Runtime foundation corrections for the **reactive** path only (identity, UTC clock, emissions, `padded_factor_avg`, seeding).  
 
-**Still unvalidated after M1A acceptance:** historical reproduction, real Flower simulation, and GPU training.
+**Still unvalidated after M1A acceptance:** historical reproduction and GPU training.
 
 ---
 
-## Completed implementation (M1B — correction checkpoint)
+## Completed implementation (M1B — accepted for integration)
 
-Trustworthy evaluation + adapter transfer (see `docs/plan/m1b-evaluation-and-transfer.md`), including post-`45f2130` review corrections:
-
-### Evaluation
-- Prompt-only generation ROUGE with structural reference separation (prompt builder consumes instruction/input only; no substring rejection rule)
-- Decoder-only continuation slicing at `input_ids.shape[1]` (includes left padding); unpadded lengths are metadata only
-- Temporary `eval()` during generation with training-mode restore; optional eval seeding restores Torch RNG afterward
-- Flower fit/evaluate metrics are Scalar-safe; `generation_config_json` is a JSON string (verified via `flwr.common.serde`)
-- Flower `evaluate` defaults to **validation**; test requires explicit `final_test` / `evaluate_on_test` / `eval_split=test`
-- Scope labels: local pre-aggregation vs global adapter vs `client_rank_projection_of_global_adapter` (with projection ranks + transfer semantics)
-- Teacher-forced variants: `teacher_forced_argmax_rougeL_legacy_1829` (token **1829**) and `…_pad_replacement` (distinct; not claimed comparable)
-
-### Adapter transfer
-- Tensor modes: `exact_tensor_transfer` / `zero_padding` / `truncation`
-- Effective-update assessment via ``s * B @ A`` (nonzero A/B cases); never claim preservation from shapes alone
-- Named schema check detects equal-shaped reordered tensors; Flower positional path labelled `unverified_positional`
-- PEFT `update_layer` replaces weights; adaptation failure fails the round
-- Relative-rank policy and `padded_factor_avg` mathematics unchanged (no scaling-compensation algorithm)
-
-**Not implemented in M1B:** forecasting, deferral, thesis virtual-time, thesis reproduction, FM-weight training runs.
+Trustworthy evaluation + adapter transfer helpers (see `docs/plan/m1b-evaluation-and-transfer.md`). Full Flower validation is an M1C concern.
 
 ---
 
-## Review findings and corrections (post-`45f2130`)
+## Completed implementation (M1C — checkpoint, pending review)
 
-| Finding | Correction |
-|---------|------------|
-| Continuation sliced at unpadded lengths | Slice at padded `input_ids.shape[1]` |
-| Substring reference rejection | Removed; structural prompt-builder separation only |
-| Generation left model/RNG state dirty | `temporary_eval_mode` + `temporary_torch_rng` |
-| Nested generation_config in Flower metrics | `generation_config_json` string; serde-tested |
-| `evaluate()` always used test | Default validation; explicit final-test action required |
-| Local/global scope after projection | `client_rank_projection_of_global_adapter` + rank/transfer fields |
-| `preserves_full_update` from shapes | Replaced with mode + `s*B@A` preservation / unknown |
-| Missing source name schema check | Named check required for verified path; positional unverified |
-| Pad-token teacher-forced implied as historical | Explicit legacy-1829 vs pad-replacement variants |
+Integrated smoke + verified Flower exchange (see `docs/plan/m1c-integrated-smoke.md` and `docs/plan/m1c-smoke-evidence.md`):
+
+### Verified parameter exchange
+- Ordered PEFT names + authoritative source rank/scaling snapshot on Flower Config/metrics (`adapter_param_names_json`, `adapter_snapshot_json`)
+- Validate metadata against arrays before load/aggregate; reject equal-shaped reorders / incompatible metadata
+- Legacy positional mode is explicit opt-in (`allow-unverified-positional`) and labelled unverified
+- Metadata does **not** change `padded_factor_avg` mathematics
+- Global adapter interpretation uses server/global PEFT α/r; client scalings are not merged/interchanged
+
+### Global evaluation scope
+- `evaluate_global_adapter` uses transfer report / `resolve_model_scope`; refuses unverified or heterogeneous claims of full global performance by default
+- Caller-supplied rank labels validated against the live model
+- Source scalings exposed from snapshot; not inferred as authoritative from the target alone
+
+### Real Flower smoke
+- Local SuperLink + 3 SuperNodes deployment (Ray simulation blocked on this Win+Py3.13 host)
+- Tiny local causal model (`model.backend=tiny_local`); synthetic fixtures only
+- 3 clients × 2 rounds; named exchange; aggregation; evaluate; explicit `final_test`
+- Scalar-safe client/server metrics; fixed-power accounting with synthetic-test labels
+- TrainingArguments compatibility for transformers 5.x (`group_by_length` → filtered / `train_sampling_strategy`)
+
+**Not implemented in M1C:** forecasting, deferral, thesis reconstruction, FM-weight training runs.
 
 ---
 
@@ -104,27 +100,27 @@ Trustworthy evaluation + adapter transfer (see `docs/plan/m1b-evaluation-and-tra
 
 | Category | Status |
 |----------|--------|
-| Helper / unit tests (`tests/`) | **Passed** (65) on M1B correction stack |
-| Application imports (no model download) | **Passed** (`client_app`, `server_app`, `evaluation`, `adapter_transfer`) |
-| API-client integration (ASGI TestClient) | **Passed** (existing tests still green) |
-| Real Flower simulation (SuperNode / FM train) | **Not run** / **Incomplete** |
+| Helper / unit tests (`tests/`) | **Passed** (76) on M1C stack |
+| Integrated wire-path test (Flower Parameters serde + client/strategy helpers) | **Passed** (`tests/test_m1c_integrated_wire.py`) |
+| Real Flower SuperLink deployment smoke | **Passed** on this host (see evidence); simulation backend **blocked** (no Ray on Win+Py3.13) |
 | Historical reproduction / GPU paper-comparable stack | **Incomplete** |
+| Thesis virtual-time reproduction | **Blocked** (missing Max source) |
 
 ---
 
-## Executed validation (M1B correction checkpoint)
+## Executed validation (M1C checkpoint)
 
 ### Helper-test stack (`.venv-m1a`)
 
 | Item | Record |
 |------|--------|
-| Commands | `python -m pytest tests -q`; import `flowertune_flexlora.client_app` / `server_app` / `evaluation` / `adapter_transfer` |
-| Environment | Python **3.13.2**; torch **2.15.0+cpu**; flwr **1.32.1**; peft **0.22.0**; evaluate **0.4.6**; pytest **9.2.0**; CUDA **False** |
-| Result | **65 passed**; imports OK |
-| Fixtures | Synthetic `tests/fixtures/` + tiny local Llama+LoRA in `tests/tiny_causal.py` |
-| Skipped | Live Flower simulation; GPU training; HF foundation-model downloads; original private assets; thesis virtual-time |
+| Commands | `python -m pytest tests -q`; `python scripts/run_m1c_smoke.py` |
+| Environment | Python **3.13.2**; torch **2.15.0+cpu**; flwr **1.32.1**; peft **0.22.0**; transformers **5.26.0**; pytest **9.2.0**; CUDA **False** |
+| Result | **76 passed**; SuperLink smoke **exit 0** (2 rounds, 3/3 clients, 0 failures, `named_schema_verified`) |
+| Fixtures | Synthetic `tests/fixtures/` + `tests/tiny_causal.py` |
+| Skipped | Ray simulation; GPU training; HF foundation-model downloads; original private assets; thesis virtual-time |
 
-Unit tests **do not** validate a full training environment or historical experiment reproduction.
+Unit + smoke tests **do not** validate historical experiment reproduction or paper-comparable FM training.
 
 ---
 
@@ -135,18 +131,18 @@ Unit tests **do not** validate a full training environment or historical experim
 | Original Jiang experiment `config/` traces + client JSON partitions | Blocks reactive historical reproduction |
 | Max Luttikhuizen thesis **source code**, traces, decision/metrics logs, checkpoints | Blocks thesis virtual-time reproduction |
 | Full pinned training stack on paper-comparable GPU | Blocks paper-comparable runtime claims |
-| Held-out global eval corpus wired into live server rounds | Global eval API exists; production wiring still needs artifacts |
+| Ray / `flwr[simulation]` on Win+Py3.13 | Simulation backend unavailable; SuperLink deployment used instead |
 
 ---
 
-## Next permitted step (after M1B review)
+## Next permitted step (after M1C review)
 
-**Do not start automatically.** Pending review acceptance of this correction checkpoint. **Do not merge to `main`.**
+**Do not start automatically.** Pending review acceptance of this checkpoint. **Do not merge to `main`.**
 
 Candidate next increments (separately reviewed):
 
-1. Wire server-round optional global held-out evaluation once legitimate artifacts exist.  
-2. Asset recovery — legitimate reactive `config/` artifacts (checksummed).  
-3. M1A trailer cleanup (authorised force-with-lease only).  
-4. **M1-T** — only if thesis source revision is recovered.  
-5. **M1-C design** — corrected experiment cards.
+1. Asset recovery — legitimate reactive `config/` artifacts (checksummed).  
+2. M1A trailer cleanup (authorised force-with-lease only).  
+3. **M1-T** — only if thesis source revision is recovered.  
+4. **M1-C design** — corrected experiment cards (separate from this smoke milestone).  
+5. Optional: Ray-capable host re-run of the same smoke via `local-simulation`.

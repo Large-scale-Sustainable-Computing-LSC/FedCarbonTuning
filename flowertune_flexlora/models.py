@@ -149,6 +149,54 @@ def generate_client_lora_configs(
     return client_configs
 
 
+def _resolve_torch_dtype(model_cfg: DictConfig):
+    """Resolve torch dtype from config; default bfloat16, smoke/CPU may use float32."""
+    raw = None
+    if hasattr(model_cfg, "torch_dtype"):
+        raw = model_cfg.torch_dtype
+    if raw is None:
+        return torch.bfloat16
+    text = str(raw).lower()
+    if text in {"float32", "fp32", "float"}:
+        return torch.float32
+    if text in {"float16", "fp16", "half"}:
+        return torch.float16
+    if text in {"bfloat16", "bf16"}:
+        return torch.bfloat16
+    raise ValueError(f"Unsupported model.torch_dtype={raw!r}")
+
+
+def _resolve_device_map(model_cfg: DictConfig):
+    """Resolve device_map; ``none`` / empty disables auto placement (CPU-friendly)."""
+    raw = "auto"
+    if hasattr(model_cfg, "device_map"):
+        raw = model_cfg.device_map
+    if raw is None:
+        return "auto"
+    text = str(raw).lower()
+    if text in {"none", "null", "", "false"}:
+        return None
+    return raw
+
+
+def _load_base_causal_lm(model_cfg: DictConfig, quantization_config):
+    """Load base causal LM; supports ``backend=tiny_local`` without HF downloads."""
+    backend = str(getattr(model_cfg, "backend", "huggingface") or "huggingface").lower()
+    if backend in {"tiny_local", "tiny", "smoke"}:
+        from tests.tiny_causal import build_tiny_base_model
+
+        return build_tiny_base_model(model_cfg)
+
+    kwargs = {
+        "quantization_config": quantization_config,
+        "torch_dtype": _resolve_torch_dtype(model_cfg),
+    }
+    device_map = _resolve_device_map(model_cfg)
+    if device_map is not None:
+        kwargs["device_map"] = device_map
+    return AutoModelForCausalLM.from_pretrained(model_cfg.name, **kwargs)
+
+
 def get_global_model(model_cfg: DictConfig, client_lora_configs: Optional[Dict[int, Dict]] = None, carbon_aware_enabled: bool = False) -> torch.nn.Module:
     """Load server model with max rank configuration.
     """
@@ -160,13 +208,8 @@ def get_global_model(model_cfg: DictConfig, client_lora_configs: Optional[Dict[i
         elif model_cfg.quantization == 8:
             quantization_config = BitsAndBytesConfig(load_in_8bit=True)
 
-    # Load base model
-    model = AutoModelForCausalLM.from_pretrained(
-        model_cfg.name,
-        quantization_config=quantization_config,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-    )
+    # Load base model (HF path or tiny_local smoke backend)
+    model = _load_base_causal_lm(model_cfg, quantization_config)
 
     # Prepare model for training if using quantization
     if quantization_config is not None:
@@ -261,13 +304,8 @@ def get_local_model(
         elif model_cfg.quantization == 8:
             quantization_config = BitsAndBytesConfig(load_in_8bit=True)
     
-    # Load base model
-    model = AutoModelForCausalLM.from_pretrained(
-        model_cfg.name,
-        quantization_config=quantization_config,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-    )
+    # Load base model (HF path or tiny_local smoke backend)
+    model = _load_base_causal_lm(model_cfg, quantization_config)
     
     # Prepare model for training if using quantization
     if quantization_config is not None:

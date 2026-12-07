@@ -487,6 +487,46 @@ def evaluate_generation_rouge(
     )
 
 
+def _verified_rank_config_from_model(model) -> Dict[str, int]:
+    """Derive pattern-key ranks from the live PEFT modules (authoritative)."""
+    from peft.tuners.lora.layer import LoraLayer
+
+    ranks: Dict[str, int] = {}
+    for module_name, module in model.named_modules():
+        if not isinstance(module, LoraLayer):
+            continue
+        for adapter_name, rank in getattr(module, "r", {}).items():
+            # Prefer short target-module suffixes used in configs (q_proj, ...).
+            short = module_name.rsplit(".", 1)[-1]
+            ranks[short] = int(rank)
+            ranks[f"{module_name}:{adapter_name}"] = int(rank)
+    return ranks
+
+
+def validate_adapter_rank_label(
+    model,
+    adapter_rank_config: Optional[Mapping[str, int]],
+) -> None:
+    """Validate a caller-supplied rank label against the actual model ranks."""
+    if not adapter_rank_config:
+        return
+    actual = _verified_rank_config_from_model(model)
+    for key, claimed in adapter_rank_config.items():
+        key_s = str(key)
+        matched = [
+            v for k, v in actual.items() if k == key_s or key_s in k or k.endswith(key_s)
+        ]
+        if not matched:
+            raise EvaluationError(
+                f"adapter_rank_config key {key_s!r} not found on model; "
+                f"known={sorted(set(actual))}"
+            )
+        if any(int(v) != int(claimed) for v in matched):
+            raise EvaluationError(
+                f"adapter_rank_config[{key_s}]={claimed} mismatches model ranks {matched}"
+            )
+
+
 def evaluate_global_adapter(
     model,
     tokenizer,
@@ -497,15 +537,45 @@ def evaluate_global_adapter(
     held_out_split_label: str = "held_out",
     parameters: Optional[Sequence] = None,
     source_param_names: Optional[Sequence[str]] = None,
+    source_snapshot=None,
+    allow_unverified_positional: bool = False,
+    reject_incompatible_global_eval: bool = True,
     device: Optional[torch.device] = None,
 ) -> Dict[str, Any]:
-    """Explicit evaluation path for the aggregated global adapter."""
-    transfer_semantics = None
+    """Evaluate the aggregated global adapter with accurate scope labelling.
+
+    Full ``global_aggregated_adapter`` scores are only claimed when the transfer
+    report justifies it (exact same-rank load with verified ``s*B@A``
+    preservation under named schema). Unverified or heterogeneous projections
+    are labelled ``client_rank_projection_of_global_adapter`` (or rejected when
+    ``reject_incompatible_global_eval`` is True).
+
+    Authoritative source scaling comes only from ``source_snapshot`` when
+    provided; the target model's scaling is never treated as the source of
+    truth for incoming factors.
+    """
+    transfer_report: Optional[Dict[str, Any]] = None
     if parameters is not None:
         from flowertune_flexlora.models import set_parameters
 
-        report = set_parameters(model, parameters, source_names=source_param_names)
-        transfer_semantics = str(report.get("effective_update_preservation", "unknown"))
+        if source_param_names is None and source_snapshot is None and not allow_unverified_positional:
+            raise EvaluationError(
+                "evaluate_global_adapter refuses unverified positional loads; "
+                "pass source_param_names (+ optional source_snapshot) or set "
+                "allow_unverified_positional=True explicitly."
+            )
+        transfer_report = dict(
+            set_parameters(
+                model,
+                parameters,
+                source_names=source_param_names,
+                source_snapshot=source_snapshot,
+            )
+        )
+        transfer_report["loaded_global_parameters"] = True
+
+    validate_adapter_rank_label(model, adapter_rank_config)
+
     if generation_config is None:
         generation_config = GenerationEvalConfig()
     if device is None:
@@ -517,23 +587,98 @@ def evaluate_global_adapter(
         "held_out",
         "synthetic",
     } else "held_out"
+
+    if transfer_report is None:
+        # Parameters already resident on the model; treat as exact global only
+        # when the caller supplies a matching rank label (validated above) or
+        # no rank label (assumes the live model *is* the global adapter).
+        scope = METRIC_SCOPE_GLOBAL_ADAPTER
+        transfer_semantics = "resident_global_adapter"
+    else:
+        scope = resolve_model_scope(
+            loaded_global_parameters=True,
+            transfer_report=transfer_report,
+        )
+        transfer_semantics = str(
+            transfer_report.get("effective_update_preservation", "unknown")
+        )
+        schema = str(transfer_report.get("schema_mode", ""))
+        if scope != METRIC_SCOPE_GLOBAL_ADAPTER:
+            if reject_incompatible_global_eval:
+                raise EvaluationError(
+                    "Refusing to claim full global-adapter performance after "
+                    f"incompatible transfer (scope={scope}, schema={schema}, "
+                    f"preservation={transfer_semantics}). "
+                    "Use the transfer report / projected scope, or disable "
+                    "reject_incompatible_global_eval to label as projection."
+                )
+            # Fall through with projection scope labelling.
+        elif schema == "unverified_positional" and reject_incompatible_global_eval:
+            raise EvaluationError(
+                "Refusing global-adapter claim under unverified_positional schema"
+            )
+
     report = evaluate_generation_rouge(
         model,
         tokenizer,
         examples,
         generation_config,
-        scope=METRIC_SCOPE_GLOBAL_ADAPTER,
+        scope=scope,
         split=split,
         adapter_rank_config=adapter_rank_config,
         device=device,
         transfer_semantics=transfer_semantics,
     )
     metrics = report.as_metrics_dict(flower_safe=True)
-    metrics["global_adapter_evaluation"] = True
-    metrics["note"] = (
-        "Scores describe the aggregated global adapter on the supplied held-out set; "
-        "they are not averaged local pre-aggregation metrics."
-    )
+    metrics["global_adapter_evaluation"] = scope == METRIC_SCOPE_GLOBAL_ADAPTER
+    metrics["requested_global_adapter_evaluation"] = True
+    if transfer_report is not None:
+        metrics["transfer_schema_mode"] = str(transfer_report.get("schema_mode", "n/a"))
+        metrics["effective_update_preservation"] = str(
+            transfer_report.get("effective_update_preservation", "n/a")
+        )
+        if transfer_report.get("source_ranks") is not None:
+            metrics["projection_source_ranks_json"] = json.dumps(
+                transfer_report["source_ranks"], sort_keys=True
+            )
+        if transfer_report.get("target_ranks") is not None:
+            metrics["projection_target_ranks_json"] = json.dumps(
+                transfer_report["target_ranks"], sort_keys=True
+            )
+        if transfer_report.get("source_scalings") is not None:
+            metrics["source_scalings_json"] = json.dumps(
+                transfer_report["source_scalings"], sort_keys=True
+            )
+        if transfer_report.get("target_scalings") is not None:
+            metrics["target_scalings_json"] = json.dumps(
+                transfer_report["target_scalings"], sort_keys=True
+            )
+        metrics["transfer_report_json"] = json.dumps(
+            {
+                "schema_mode": transfer_report.get("schema_mode"),
+                "effective_update_preservation": transfer_report.get(
+                    "effective_update_preservation"
+                ),
+                "modes": transfer_report.get("modes"),
+                "source_ranks": transfer_report.get("source_ranks"),
+                "target_ranks": transfer_report.get("target_ranks"),
+                "source_scalings": transfer_report.get("source_scalings"),
+                "target_scalings": transfer_report.get("target_scalings"),
+            },
+            sort_keys=True,
+            default=str,
+        )
+    if scope == METRIC_SCOPE_GLOBAL_ADAPTER:
+        metrics["note"] = (
+            "Scores describe the aggregated global adapter on the supplied held-out set; "
+            "they are not averaged local pre-aggregation metrics."
+        )
+    else:
+        metrics["note"] = (
+            "Scores reflect a projection/transfer of global adapter parameters; "
+            "not claimed as full global_aggregated_adapter performance. "
+            f"eval_scope={scope}."
+        )
     return metrics
 
 

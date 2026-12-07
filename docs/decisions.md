@@ -125,3 +125,20 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Original behaviour** | Best-effort truncate/pad in `set_parameters`; `modify_lora_layers` used a pre-0.22-style `update_layer` call and swallowed failures as `False`. |
 | **Evidence** | Tiny deterministic nonzero A/B `s*B@A` tests; reorder schema rejection; truncation/zero-pad preservation negatives. |
 | **Unresolved** | Whether corrected experiments should re-init or warm-start after rank changes under a named policy. |
+
+## D13 — Verified Flower parameter exchange and global adapter interpretation (M1C)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Carry ordered PEFT parameter names and authoritative source rank/scaling snapshots through Flower Config/metrics (`adapter_param_names_json`, `adapter_snapshot_json`). Validate metadata against NDArrays before load or aggregate; reject equal-shaped reordered tensors and incompatible metadata. Legacy positional mode is **opt-in only** (`allow-unverified-positional`). After `padded_factor_avg`, the server/global adapter’s ranks and scalings are those of the global PEFT model; client source scalings are recorded for provenance and are **not** merged into one invented scale. Exchange metadata does **not** change padded-factor mathematics. `evaluate_global_adapter` may claim `global_aggregated_adapter` only when the transfer report justifies it; otherwise label projection or reject. |
+| **Reason** | M1B helpers existed but the Flower wire path still used unverified positional loads; global eval could over-claim after projection. |
+| **Evidence** | Helper suite **76 passed**; `tests/test_m1c_integrated_wire.py`; SuperLink smoke **exit 0** (3 clients × 2 rounds, `named_schema_verified`, explicit `final_test`) on Win+Py3.13 CPU. Ray simulation unavailable on this host. |
+| **Unresolved** | Bit-identical smoke on a Ray-capable `local-simulation` host; production wiring of held-out global eval corpora. |
+
+## D14 — TrainingArguments compatibility (M1C)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Build `TrainingArguments` by probing the installed transformers signature. Prefer `eval_strategy`; map legacy `group_by_length` to `train_sampling_strategy='group_by_length'` when present; omit unsupported kwargs. |
+| **Reason** | transformers **5.26.0** removed `group_by_length` as a direct kwarg; smoke exposed the incompatibility. |
+| **Evidence** | Integrated wire test + SuperLink smoke on transformers 5.26.0. |

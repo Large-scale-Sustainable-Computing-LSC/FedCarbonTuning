@@ -11,17 +11,19 @@ This repository continues work on carbon-aware federated fine-tuning: clients ad
 | Milestone | Status |
 |-----------|--------|
 | **M0** — recovery and static audit | Accepted (`a2bd703` docs on `audit/reproduction-baseline`) |
-| **M1A** — reactive runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / Flower simulation / GPU training still unvalidated |
-| **M1B** — trustworthy evaluation + adapter transfer | Correction checkpoint on `fix/m1b-evaluation-and-transfer` (unit-tested; **not** milestone acceptance) |
+| **M1A** — reactive runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / GPU training still unvalidated |
+| **M1B** — trustworthy evaluation + adapter transfer | **Accepted for integration** (`f0b21bf`); helper/unit-tested |
+| **M1C** — integrated CPU smoke + verified adapter exchange | Checkpoint on `fix/m1c-integrated-smoke` (SuperLink smoke passed on helper-test host; **not** milestone acceptance) |
 | Reproduction (full training / paper assets) | **Not passed** — original experiment artifacts still missing |
 | Thesis virtual-time reproduction | **Blocked** — missing Max Luttikhuizen source/assets |
-| Corrected integrated-paper experiments | Planned (later) |
+| Corrected integrated-paper experiments (plan M1-C) | Planned (later; distinct from M1C smoke) |
 
 Preserved recovered baseline commit: `bf0618d606d88de50bca6da6e2f40a0d65218b98`  
 M0 documentation commit: `a2bd703b57718f16c0a61fffecaecaf64f0b974a`  
-M1A accepted runtime-foundations checkpoint: `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75`
+M1A accepted runtime-foundations checkpoint: `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75`  
+M1B integration baseline: `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b`
 
-M1A/M1B unit tests use **synthetic fixtures** and a tiny locally constructed causal model. They do **not** validate a full training environment or reproduce historical experiments.
+M1A/M1B/M1C tests use **synthetic fixtures** and a tiny locally constructed causal model. They do **not** reproduce historical experiments or paper-comparable foundation-model training.
 
 ## Recovered implementation (high level)
 

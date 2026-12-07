@@ -5,7 +5,15 @@ import json
 from datetime import datetime
 from typing import List, Tuple, Dict, Optional, Union
 
-from flwr.common import Context, Parameters, ndarrays_to_parameters, parameters_to_ndarrays, FitIns, FitRes
+from flwr.common import (
+    Context,
+    Parameters,
+    ndarrays_to_parameters,
+    parameters_to_ndarrays,
+    FitIns,
+    FitRes,
+    EvaluateIns,
+)
 from flwr.common.config import unflatten_dict
 from flwr.common.typing import Scalar
 from flwr.server import ServerApp, ServerAppComponents, ServerConfig
@@ -32,7 +40,16 @@ from flowertune_flexlora.aggregation import (
 )
 from flowertune_flexlora.reproducibility import resolve_seed, seed_all
 from flowertune_flexlora.time_clock import build_clock_from_config
-from flowertune_flexlora.evaluation import GENERATION_ROUGE_KEY
+from flowertune_flexlora.evaluation import GENERATION_ROUGE_KEY, flower_safe_metrics
+from flowertune_flexlora.adapter_transfer import AdapterTransferError, inspect_adapter_state
+from flowertune_flexlora.parameter_exchange import (
+    CONFIG_KEY_ALLOW_UNVERIFIED,
+    CONFIG_KEY_GLOBAL_INTERPRETATION,
+    build_global_adapter_interpretation,
+    encode_exchange_metadata,
+    extract_client_exchange_from_metrics,
+    validate_arrays_against_metadata,
+)
 # Global adapter evaluation entry point: flowertune_flexlora.evaluation.evaluate_global_adapter
 
 
@@ -263,6 +280,9 @@ class LoRAStrategy(FedAvg):
         api_base_url: Optional[str] = None,
         carbon_aware_enabled: bool = False,
         model_saver: Optional[ModelSaver] = None,
+        init_model=None,
+        allow_unverified_positional: bool = False,
+        num_server_rounds: int = 0,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -273,6 +293,9 @@ class LoRAStrategy(FedAvg):
         self.client_lora_configs = client_lora_configs
         self.api_base_url = api_base_url
         self.carbon_aware_enabled = carbon_aware_enabled
+        self.allow_unverified_positional = bool(allow_unverified_positional)
+        self.num_server_rounds = int(num_server_rounds or 0)
+        self.init_model = init_model
 
         # Initialize managers
         self.early_stopping = early_stopping_manager or EarlyStoppingManager()
@@ -281,12 +304,51 @@ class LoRAStrategy(FedAvg):
 
         # State
         self.last_aggregated_metrics = {}
+        self._outgoing_exchange: Dict[str, Any] = {}
+        self._global_interpretation: Dict[str, Any] = {}
+        if init_model is not None:
+            self._refresh_outgoing_exchange_from_model(init_model, client_snapshots=None)
 
         print(f"Server: LoRAStrategy initialized:")
         print(f"Server:   - Aggregation method: {aggregation_method}")
         print(f"Server:   - Carbon-aware: {carbon_aware_enabled}")
         print(f"Server:   - Early stopping: {self.early_stopping.enabled}")
-    
+        print(
+            f"Server:   - Parameter exchange: "
+            f"{'legacy_unverified_opt_in' if self.allow_unverified_positional else 'named_schema_verified'}"
+        )
+
+    def _refresh_outgoing_exchange_from_model(
+        self,
+        model,
+        client_snapshots: Optional[List] = None,
+    ) -> None:
+        snapshot = inspect_adapter_state(model)
+        method = resolve_aggregation_method(self.aggregation_method)
+        interpretation = build_global_adapter_interpretation(
+            model,
+            aggregation_method=method,
+            client_source_snapshots=client_snapshots,
+        )
+        self._global_interpretation = interpretation
+        self._outgoing_exchange = encode_exchange_metadata(
+            snapshot.names,
+            snapshot,
+            global_interpretation=interpretation,
+        )
+
+    def _fit_config_with_exchange(self, server_round: int) -> Dict[str, Scalar]:
+        config: Dict[str, Any] = {"current_round": server_round}
+        if self.api_base_url:
+            config["api-base-url"] = self.api_base_url
+        if not self.carbon_aware_enabled and self.client_lora_configs:
+            config["client_lora_configs_json"] = json.dumps(self.client_lora_configs)
+        if self.allow_unverified_positional:
+            config[CONFIG_KEY_ALLOW_UNVERIFIED] = True
+        else:
+            config.update(self._outgoing_exchange)
+        return config
+
     def aggregate_fit(
         self,
         server_round: int,
@@ -320,8 +382,29 @@ class LoRAStrategy(FedAvg):
             aggregated_metrics.update(carbon_summary)
             self.carbon_processor.add_to_history(server_round, carbon_summary)
         
-        # Aggregate parameters
-        aggregated_parameters = self._aggregate_parameters(results)
+        # Aggregate parameters (validates exchange metadata first)
+        aggregated_parameters, client_snapshots = self._aggregate_parameters(results)
+
+        # Refresh global interpretation under the server adapter's own ranks/scalings.
+        if self.init_model is not None and not self.allow_unverified_positional:
+            arrays = parameters_to_ndarrays(aggregated_parameters)
+            names = list(inspect_adapter_state(self.init_model).names)
+            # Load aggregated factors into the server model for authoritative snapshot.
+            from flowertune_flexlora.models import set_parameters
+
+            set_parameters(
+                self.init_model,
+                arrays,
+                source_names=names,
+                source_snapshot=inspect_adapter_state(self.init_model),
+            )
+            self._refresh_outgoing_exchange_from_model(
+                self.init_model, client_snapshots=client_snapshots
+            )
+            aggregated_metrics[CONFIG_KEY_GLOBAL_INTERPRETATION] = json.dumps(
+                self._global_interpretation, sort_keys=True
+            )
+            aggregated_metrics.update(self._outgoing_exchange)
 
         # Aggregate all clients metrics
         self._aggregate_client_metrics(results, aggregated_metrics)
@@ -340,22 +423,50 @@ class LoRAStrategy(FedAvg):
         if hasattr(self, 'model_saver') and self.model_saver:
             self.model_saver.save_model(server_round, aggregated_parameters, aggregated_metrics)
 
-        return aggregated_parameters, aggregated_metrics
+        return aggregated_parameters, flower_safe_metrics(aggregated_metrics)
     
-    def _aggregate_parameters(self, results: List[Tuple[ClientProxy, FitRes]]) -> Parameters:
-        """Aggregate model parameters based on the chosen method."""
-        fit_results = [
-            (fit_res.parameters, fit_res.num_examples)
-            for client, fit_res in results
-        ]
+    def _aggregate_parameters(
+        self, results: List[Tuple[ClientProxy, FitRes]]
+    ) -> Tuple[Parameters, List]:
+        """Validate exchange metadata, then aggregate parameters."""
+        fit_results = []
+        client_snapshots = []
+        for client, fit_res in results:
+            arrays = parameters_to_ndarrays(fit_res.parameters)
+            names, snapshot = extract_client_exchange_from_metrics(fit_res.metrics or {})
+            if names is None or snapshot is None:
+                if not self.allow_unverified_positional:
+                    raise AdapterTransferError(
+                        f"Client {getattr(client, 'cid', '?')} fit result missing "
+                        "verified adapter exchange metadata; refusing aggregation. "
+                        "Set allow_unverified_positional only for legacy opt-in runs."
+                    )
+            else:
+                validate_arrays_against_metadata(arrays, names, snapshot)
+                client_snapshots.append(snapshot)
+                # Detect equal-shaped reorder: names must match server param_info order
+                # when shapes are comparable to the global layout names.
+                if self.param_info:
+                    expected_names = [
+                        self.param_info[i]["name"]
+                        for i in sorted(self.param_info.keys())
+                    ]
+                    if len(names) == len(expected_names) and names != expected_names:
+                        # Same count but reordered / renamed — reject.
+                        raise AdapterTransferError(
+                            "Rejecting equal-count reordered/incompatible parameter "
+                            f"names from client {getattr(client, 'cid', '?')}: "
+                            f"got={names!r} expected={expected_names!r}"
+                        )
+            fit_results.append((fit_res.parameters, fit_res.num_examples))
 
         method = resolve_aggregation_method(self.aggregation_method)
         print(f"Server: Aggregating with {method} method (configured={self.aggregation_method})")
 
         if method == "fedavg":
-            return fedavg_aggregate(fit_results)
+            return fedavg_aggregate(fit_results), client_snapshots
         if method == "padded_factor_avg":
-            return padded_factor_avg(fit_results, self.param_info)
+            return padded_factor_avg(fit_results, self.param_info), client_snapshots
         raise ValueError(f"Server: Unknown aggregation method: {self.aggregation_method}")
     
     def _aggregate_client_metrics(self, results: List[Tuple[ClientProxy, FitRes]], 
@@ -381,20 +492,15 @@ class LoRAStrategy(FedAvg):
             print(f"Server: Early stopping triggered: Skipping round {server_round} configuration")
             return []
         
-        # Build configuration
-        config = {"current_round": server_round}
-
-        if self.api_base_url:
-            config["api-base-url"] = self.api_base_url
-
-        # Add client configs for traditional mode
+        config = self._fit_config_with_exchange(server_round)
         if not self.carbon_aware_enabled and self.client_lora_configs:
-            config["client_lora_configs_json"] = json.dumps(self.client_lora_configs)
             print(f"Server: Round {server_round}: Traditional mode - sending rank configs to clients")
         elif self.carbon_aware_enabled:
             print(f"Server: Round {server_round}: Carbon-aware mode - clients determine ranks dynamically")
-        
-        print(f"Server: Round {server_round} fit config: {config}")
+        print(
+            f"Server: Round {server_round} fit exchange mode="
+            f"{'unverified_positional' if self.allow_unverified_positional else 'named_schema_verified'}"
+        )
 
         # Sample clients
         sample_size, min_num_clients = self.num_fit_clients(client_manager.num_available())
@@ -406,6 +512,34 @@ class LoRAStrategy(FedAvg):
 
         # Create fit configurations
         return [(client, FitIns(parameters, config)) for client in clients]
+
+    def configure_evaluate(
+        self, server_round: int, parameters: Parameters, client_manager
+    ):
+        """Configure evaluation; final round may request explicit test split."""
+        # Reuse FedAvg sampling, then inject exchange + optional final_test.
+        evaluate_ins_list = super().configure_evaluate(
+            server_round, parameters, client_manager
+        )
+        if not evaluate_ins_list:
+            return []
+
+        base_config = self._fit_config_with_exchange(server_round)
+        # Explicit final-test action after the last training round.
+        if self.num_server_rounds and server_round >= self.num_server_rounds:
+            base_config["final_test"] = True
+            base_config["eval_split"] = "test"
+            print(
+                f"Server: Round {server_round}: explicit final_test action "
+                "(test split; not used for early stopping)"
+            )
+
+        out = []
+        for client, evaluate_ins in evaluate_ins_list:
+            merged = dict(evaluate_ins.config or {})
+            merged.update(base_config)
+            out.append((client, EvaluateIns(parameters, merged)))
+        return out
 
 
 def initialize_api_integration(api_base_url: str, num_clients: int):
@@ -528,6 +662,14 @@ def server_fn(context: Context) -> ServerAppComponents:
             carbon_aware_enabled
         )
 
+    allow_unverified = context.run_config.get("allow-unverified-positional", False)
+    if isinstance(allow_unverified, str):
+        allow_unverified = allow_unverified.lower() in {"1", "true", "yes"}
+
+    min_fit = int(context.run_config.get("min-fit-clients", min(num_clients, 2)))
+    min_available = int(context.run_config.get("min-available-clients", min_fit))
+    min_evaluate = int(context.run_config.get("min-evaluate-clients", min_fit))
+
     # Create strategy
     strategy = LoRAStrategy(
         aggregation_method=aggregation_method,
@@ -538,14 +680,18 @@ def server_fn(context: Context) -> ServerAppComponents:
         evaluate_metrics_aggregation_fn=weighted_average,
         param_info=param_info,
         model_cfg=cfg.model,
-        min_fit_clients=2,
-        min_available_clients=2,
+        min_fit_clients=min_fit,
+        min_available_clients=min_available,
+        min_evaluate_clients=min_evaluate,
         client_lora_configs=client_lora_configs,
         early_stopping_manager=early_stopping_manager,
         carbon_metrics_processor=carbon_metrics_processor,
         api_base_url=api_base_url,
         carbon_aware_enabled=carbon_aware_enabled,
         model_saver=model_saver,
+        init_model=init_model,
+        allow_unverified_positional=bool(allow_unverified),
+        num_server_rounds=num_rounds,
     )
 
     # Configure server

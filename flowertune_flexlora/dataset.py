@@ -362,15 +362,22 @@ def prepare_client_datasets_from_api(
     return train_dataset, eval_dataset, test_dataset, val_set_size
 
 
-def get_tokenizer(model_name: str) -> AutoTokenizer:
+def get_tokenizer(model_name: str, *, backend: str = "huggingface"):
     """Get tokenizer for model with proper configuration.
-    
-    Args:
-        model_name: Name of the model to get tokenizer for
-        
-    Returns:
-        Configured tokenizer
+
+    ``backend=tiny_local`` returns the offline tiny WordLevel tokenizer (M1C
+    smoke); otherwise loads via ``AutoTokenizer.from_pretrained``.
     """
+    backend_key = str(backend or "huggingface").lower()
+    if backend_key in {"tiny_local", "tiny", "smoke"} or str(model_name).startswith(
+        "tiny://"
+    ):
+        from tests.tiny_causal import get_cached_tiny_tokenizer
+
+        tokenizer = get_cached_tiny_tokenizer()
+        tokenizer.padding_side = "left"
+        return tokenizer
+
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     tokenizer.pad_token_id = 0  # Set pad token to 0
     tokenizer.padding_side = "left"  # Pad on the left for generation

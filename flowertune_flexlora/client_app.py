@@ -25,6 +25,7 @@ from flowertune_flexlora.models import (
     get_local_model,
     set_parameters,
     get_parameters,
+    get_named_parameters,
     modify_lora_layers,
 )
 from flowertune_flexlora.client_identity import resolve_client_id
@@ -44,7 +45,12 @@ from flowertune_flexlora.evaluation import (
     resolve_eval_split,
     resolve_model_scope,
 )
-from flowertune_flexlora.adapter_transfer import AdapterTransferError
+from flowertune_flexlora.adapter_transfer import AdapterTransferError, inspect_adapter_state
+from flowertune_flexlora.parameter_exchange import (
+    encode_exchange_metadata,
+    resolve_load_metadata,
+    validate_arrays_against_metadata,
+)
 from utils.prompter import Prompter
 from api.api_client_integration import (
     ConfigAPIClient,
@@ -99,7 +105,8 @@ class LoRAClient(NumPyClient):
             raise RuntimeError(f"Client: Client {self.client_id}: API client initialization failed - required for operation")
 
         # Initialize components
-        self.tokenizer = get_tokenizer(model_cfg.name)
+        backend = str(getattr(model_cfg, "backend", "huggingface") or "huggingface")
+        self.tokenizer = get_tokenizer(model_cfg.name, backend=backend)
         self.prompter = Prompter(train_cfg.get("prompt_template", "alpaca"))
 
         self._prepare_datasets()
@@ -192,10 +199,11 @@ class LoRAClient(NumPyClient):
             print(f"Client: Traditional mode - Client {self.client_id}: Deferring model creation until server configuration")
     
     def _cleanup_memory(self):
-        """Clean up GPU memory."""
-        torch.cuda.empty_cache()
+        """Clean up accelerator memory when available (CPU-safe)."""
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         gc.collect()
-    
+
     def _check_carbon_aware_updates(self) -> Tuple[bool, Optional[str], Optional[Dict[str, int]]]:
         try:
             should_update, new_assignments, rank_changes = self.api_client.check_and_update_carbon_aware_ranks()
@@ -254,6 +262,66 @@ class LoRAClient(NumPyClient):
             repetition_penalty=float(gen_cfg.get("repetition_penalty", 1.0)),
             seed=int(gen_cfg["seed"]) if gen_cfg.get("seed") is not None else self.seed,
         )
+
+    def _build_training_arguments(
+        self,
+        *,
+        learning_rate: Optional[float] = None,
+        output_dir: str,
+        for_eval_only: bool = False,
+    ) -> transformers.TrainingArguments:
+        """Build ``TrainingArguments`` compatible with installed transformers.
+
+        transformers>=5 moved ``group_by_length`` to
+        ``train_sampling_strategy='group_by_length'``. Unknown kwargs are
+        omitted after probing the installed signature.
+        """
+        import inspect
+
+        ta_cfg = self.train_cfg.training_arguments
+        kwargs: Dict[str, Any] = {
+            "output_dir": output_dir,
+            "report_to": ta_cfg.report_to,
+            "per_device_eval_batch_size": ta_cfg.per_device_train_batch_size,
+        }
+        if for_eval_only:
+            # Minimal eval-only args.
+            pass
+        else:
+            kwargs.update(
+                {
+                    "per_device_train_batch_size": ta_cfg.per_device_train_batch_size,
+                    "gradient_accumulation_steps": ta_cfg.gradient_accumulation_steps,
+                    "warmup_steps": self.train_cfg.warmup,
+                    "num_train_epochs": self.train_cfg.num_epochs,
+                    "learning_rate": float(learning_rate if learning_rate is not None else 0.0),
+                    "fp16": False,
+                    "logging_steps": ta_cfg.logging_steps,
+                    "optim": ta_cfg.optim,
+                    "save_strategy": "no",
+                    "dataloader_drop_last": False,
+                }
+            )
+            # Prefer modern eval_strategy; fall back for older installs.
+            eval_strategy = ta_cfg.get("eval_strategy", ta_cfg.get("evaluation_strategy", "no"))
+            kwargs["eval_strategy"] = eval_strategy
+            kwargs["evaluation_strategy"] = eval_strategy
+
+            group_by_length = bool(ta_cfg.get("group_by_length", False))
+            if group_by_length:
+                kwargs["group_by_length"] = True
+                kwargs["train_sampling_strategy"] = "group_by_length"
+            else:
+                kwargs["group_by_length"] = False
+
+        supported = inspect.signature(transformers.TrainingArguments.__init__).parameters
+        filtered = {k: v for k, v in kwargs.items() if k in supported}
+        # If only the legacy name exists, keep evaluation_strategy.
+        if "eval_strategy" not in supported and "evaluation_strategy" in kwargs:
+            filtered["evaluation_strategy"] = kwargs["evaluation_strategy"]
+        if "evaluation_strategy" not in supported:
+            filtered.pop("evaluation_strategy", None)
+        return transformers.TrainingArguments(**filtered)
 
     def _records_from_dataset(self, dataset) -> List[Dict[str, Any]]:
         required = ("instruction", "output")
@@ -325,8 +393,16 @@ class LoRAClient(NumPyClient):
             pad_key: round(pad_score, 4),
         }
 
-    def _apply_incoming_parameters(self, parameters: NDArrays) -> Dict[str, Any]:
-        """Load server/global parameters; record projection semantics when needed."""
+    def _apply_incoming_parameters(
+        self,
+        parameters: NDArrays,
+        config: Optional[Dict[str, Scalar]] = None,
+    ) -> Dict[str, Any]:
+        """Load server/global parameters using verified named metadata when present.
+
+        Legacy positional mode is opt-in via ``allow_unverified_positional``.
+        Metadata is validated against arrays before loading.
+        """
         if len(parameters) == 0:
             self._last_transfer_report = {
                 "loaded_global_parameters": False,
@@ -334,12 +410,31 @@ class LoRAClient(NumPyClient):
                 "schema_mode": "n/a",
             }
             return self._last_transfer_report
-        # Flower NDArrays carry no names → legacy positional (explicitly labelled).
-        report = set_parameters(self.model, parameters, source_names=None)
+
+        names, snapshot, schema_mode = resolve_load_metadata(config)
+        if names is not None and snapshot is not None:
+            validate_arrays_against_metadata(parameters, names, snapshot)
+        report = set_parameters(
+            self.model,
+            parameters,
+            source_names=names,
+            source_snapshot=snapshot,
+        )
         report = dict(report)
         report["loaded_global_parameters"] = True
+        # Ensure schema label matches the exchange decision even if set_parameters
+        # was called without names under explicit legacy opt-in.
+        report.setdefault("schema_mode", schema_mode)
         self._last_transfer_report = report
         return report
+
+    def _outgoing_exchange_metrics(self) -> Dict[str, Any]:
+        """Attach ordered names + authoritative source snapshot for the server."""
+        names, arrays = get_named_parameters(self.model)
+        snapshot = inspect_adapter_state(self.model)
+        # Validate self-consistency before putting metadata on the wire.
+        validate_arrays_against_metadata(arrays, names, snapshot)
+        return encode_exchange_metadata(names, snapshot)
 
     def _scope_from_transfer(self, transfer_report: Optional[Dict[str, Any]]) -> str:
         return resolve_model_scope(
@@ -410,8 +505,8 @@ class LoRAClient(NumPyClient):
                 
                 self._create_model_with_server_config(server_lora_config)
         
-        # Load global/server parameters (positional Flower path = unverified schema).
-        transfer_report = self._apply_incoming_parameters(parameters)
+        # Load global/server parameters (verified named metadata preferred).
+        transfer_report = self._apply_incoming_parameters(parameters, config)
         if transfer_report.get("loaded_global_parameters"):
             print(
                 f"Client: Client {self.client_id}: transfer "
@@ -440,23 +535,11 @@ class LoRAClient(NumPyClient):
                 self.train_cfg.learning_rate_min,
             )
 
-            # Configure training arguments
-            training_args = transformers.TrainingArguments(
-                per_device_train_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
-                per_device_eval_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
-                gradient_accumulation_steps=self.train_cfg.training_arguments.gradient_accumulation_steps,
-                warmup_steps=self.train_cfg.warmup,
-                num_train_epochs=self.train_cfg.num_epochs,
+            # Configure training arguments (version-tolerant for transformers 4.x/5.x).
+            training_args = self._build_training_arguments(
                 learning_rate=learning_rate,
-                fp16=False,
-                logging_steps=self.train_cfg.training_arguments.logging_steps,
-                optim=self.train_cfg.training_arguments.optim,
-                eval_strategy=self.train_cfg.training_arguments.eval_strategy,
-                save_strategy="no",
                 output_dir=f"./results/client_{self.client_id}",
-                group_by_length=self.train_cfg.training_arguments.group_by_length,
-                report_to=self.train_cfg.training_arguments.report_to,
-                dataloader_drop_last=False,
+                for_eval_only=False,
             )
 
             # Trainer uses validation data for loss; generation ROUGE is separate.
@@ -526,6 +609,10 @@ class LoRAClient(NumPyClient):
                 metrics["projection_source_ranks_json"] = json.dumps(
                     transfer_report["source_ranks"], sort_keys=True
                 )
+            if transfer_report.get("source_scalings") is not None:
+                metrics["incoming_source_scalings_json"] = json.dumps(
+                    transfer_report["source_scalings"], sort_keys=True
+                )
 
             for key in (
                 TEACHER_FORCED_LEGACY_1829_KEY,
@@ -567,6 +654,15 @@ class LoRAClient(NumPyClient):
                 )
                 metrics.update(summary)
                 metrics["current_rank_type"] = current_rank_type
+                # Keep synthetic-test accounting labels explicit for smoke runs.
+                metrics.setdefault("emission_accounting_mode", "fixed_power_estimate")
+                metrics.setdefault(
+                    "emission_accounting_label",
+                    "synthetic_test_fixed_power_estimate",
+                )
+
+            # Verified exchange metadata for the returned update (names + snapshot).
+            metrics.update(self._outgoing_exchange_metrics())
 
             updated_parameters = get_parameters(self.model)
             return updated_parameters, len(self.train_dataset), flower_safe_metrics(metrics)
@@ -598,14 +694,13 @@ class LoRAClient(NumPyClient):
                 
                 self._create_model_with_server_config(server_lora_config)
 
-        transfer_report = self._apply_incoming_parameters(parameters)
+        transfer_report = self._apply_incoming_parameters(parameters, config)
         scope = self._scope_from_transfer(transfer_report)
         self._cleanup_memory()
 
-        eval_args = transformers.TrainingArguments(
-            per_device_eval_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
+        eval_args = self._build_training_arguments(
             output_dir=f"./results/eval_client_{self.client_id}",
-            report_to="none",
+            for_eval_only=True,
         )
 
         evaluator = transformers.Trainer(
