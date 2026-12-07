@@ -2,7 +2,7 @@
 
 **Branch:** `plan/m2a-experiment-readiness`  
 **Starts from:** Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d`  
-**Status:** Specification checkpoint `ed217fecd77181946a0294fad2e6379f48d3ed76` (pending review). **Not execution. Not thesis implementation.**
+**Status:** Correction pending review. **Not execution. Not thesis implementation.**
 
 **Attribution:** Reactive relative ranks — Xinyu Jiang. Predictive deferral / fixed thresholds / virtual-time thesis design — Max Luttikhuizen (source absent). Continuation — Adnan Tahir.
 
@@ -92,7 +92,7 @@ Do not label corrected runs as “thesis reproduction” or “Jiang reproductio
 |--------|--------|
 | Allocation | `relative` (reactive quantiles) · `fixed_threshold` (absolute τ frozen on a **pre-period**) |
 | Scheduling | `no_deferral` · `predictive_deferral` (causal forecast only) |
-| Control | `capacity_matched_carbon_blind` — same rank/capacity schedule as a carbon-aware cell but **ignores** CI for decisions (isolates carbon policy from raw capacity) |
+| Capacity controls | See **E.1.1** — distinguish replay vs carbon-independent matching |
 
 **Required cells (minimum):**
 
@@ -100,9 +100,19 @@ Do not label corrected runs as “thesis reproduction” or “Jiang reproductio
 2. `fixed_threshold` × `no_deferral`  
 3. `relative` × `predictive_deferral`  
 4. `fixed_threshold` × `predictive_deferral`  
-5. At least one **capacity-matched carbon-blind** control paired to a carbon-aware cell  
+5. At least one **Type B** carbon-independent capacity-matched control paired to a carbon-aware cell  
+6. Optional **Type A** frozen-schedule replay as a diagnostic, never labelled as carbon-independent  
 
 Include the thesis-reported combination shape (fixed threshold + deferral) as a **corrected** cell only when forecasts are causal and τ are pre-fit — not as silent Max code fidelity.
+
+### E.1.1 Capacity controls (A vs B)
+
+| Type | Definition | What it controls | What it **cannot** establish |
+|------|------------|------------------|------------------------------|
+| **A. Frozen carbon-aware schedule replay** | Record the per-round per-client rank (and deferral) decisions from a carbon-aware run; replay that **same** schedule with CI inputs ignored at decision time | Confounds from *re-sampling* ranks online; holds capacity trajectory fixed while removing live CI lookups | **Not** carbon-independent capacity matching — the schedule was still **produced by** a carbon-aware policy, so results remain entangled with that policy’s history |
+| **B. Carbon-independent capacity matching** | Construct rank allocations **without** using CI, e.g. a **predefined permutation** (or Latin-square / round-robin) of the same multiset of per-round rank slots across clients, or another declared CI-free generator with the same aggregate capacity footprint | Isolates whether observed gains require **carbon-conditioned assignment** versus merely having the same *distribution* of ranks/capacity over time | Does not prove optimality of any particular CI-free generator; does not substitute for Type A when the question is “same trajectory, no live CI” |
+
+**Labelling rule:** never call Type A “carbon-blind” or “carbon-independent.” Use `frozen_carbon_aware_schedule_replay` vs `carbon_independent_capacity_matched` (Type B) explicitly on run cards.
 
 ### E.2 Mandatory methodology rules
 

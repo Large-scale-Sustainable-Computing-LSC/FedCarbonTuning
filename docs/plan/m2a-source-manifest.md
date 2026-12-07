@@ -2,11 +2,26 @@
 
 **Branch:** `plan/m2a-experiment-readiness`  
 **Starts from:** Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d`  
-**Status:** Manifest checkpoint `ed217fecd77181946a0294fad2e6379f48d3ed76` (pending review). **No downloads or silent substitutions in M2A.**
+**Status:** Correction pending review. **No downloads or silent substitutions in M2A.**
 
 **Attribution:** Original reactive framework assets — Xinyu Jiang lineage. Thesis assets / BANC / deferral logs — Max Luttikhuizen (**absent**). Continuation maintainership — Adnan Tahir.
 
 **Policy:** Prefer empty/`missing` over fabricated IDs, hashes, or replacements. Synthetic fixtures under `tests/fixtures/` are **not** paper datasets.
+
+### Machine-readable manifest (preflight input)
+
+Human tables below remain the audit view. Preflight requires an explicit JSON manifest (see [`m2a-manifest.example.json`](m2a-manifest.example.json)) supplied via `--manifest`. Validator: `flowertune_flexlora/m2a_manifest.py`.
+
+Required fields when claiming model readiness:
+
+- `model.model_id`, `model.immutable_revision`, `model.local_snapshot_path`
+- `model.config_file` path + sha256
+- `model.tokenizer_files[]` path + sha256
+- Weight index and/or `weight_files[]` with sha256 for **every** shard referenced by the index
+- Dataset split paths + sha256
+- Trace path/schema/coverage/sha256 when the selected preflight profile requires traces
+
+Do **not** infer readiness from a Hub id appearing in a cache path. Do **not** download missing files from preflight.
 
 ---
 

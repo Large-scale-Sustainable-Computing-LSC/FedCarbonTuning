@@ -1,0 +1,57 @@
+{
+  "manifest_version": 1,
+  "provenance": {
+    "class": "missing_original",
+    "notes": "Fill only with recovered or review-approved assets. Do not download from preflight."
+  },
+  "model": {
+    "model_id": "datajuicer/LLaMA-1B-dj-refine-150B",
+    "immutable_revision": "<hub-revision-or-commit-sha>",
+    "local_snapshot_path": "<absolute-snapshot-dir>",
+    "config_file": { "path": "config.json", "sha256": "<hex>" },
+    "tokenizer_files": [
+      { "path": "tokenizer.json", "sha256": "<hex>" },
+      { "path": "tokenizer_config.json", "sha256": "<hex>" }
+    ],
+    "weight_index": {
+      "path": "model.safetensors.index.json",
+      "sha256": "<hex>"
+    },
+    "weight_files": [
+      { "path": "model-00001-of-00002.safetensors", "sha256": "<hex>" },
+      { "path": "model-00002-of-00002.safetensors", "sha256": "<hex>" }
+    ]
+  },
+  "datasets": {
+    "path_root": "<optional-root>",
+    "clients": [
+      {
+        "client_id": 0,
+        "splits": {
+          "training": { "path": "0/local_training_0.json", "sha256": "<hex>" },
+          "eval": { "path": "0/local_eval_0.json", "sha256": "<hex>" },
+          "test": { "path": "0/local_test_0.json", "sha256": "<hex>" }
+        }
+      }
+    ]
+  },
+  "traces": {
+    "path_root": "<optional-root>",
+    "required_for_profiles": ["federated_carbon_policy"],
+    "clients": [
+      {
+        "client_id": 0,
+        "region": "AU-NSW",
+        "path": "0/AU-NSW_2025_hourly.csv",
+        "sha256": "<hex>",
+        "schema": {
+          "timestamp_column": "Datetime (UTC)",
+          "intensity_column": "Carbon intensity gCO₂eq/kWh (direct)",
+          "units": "gCO2eq/kWh"
+        },
+        "coverage_utc_start": "2024-07-10T00:00:00+00:00",
+        "coverage_utc_end": "2024-07-11T00:00:00+00:00"
+      }
+    ]
+  }
+}

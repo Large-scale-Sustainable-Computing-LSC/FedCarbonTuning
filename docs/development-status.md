@@ -47,9 +47,9 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | Item | Value |
 |------|-------|
 | Current milestone | **M2A — experiment readiness and rank–energy calibration protocol** |
-| Review status | **Pending review** (planning / readiness checkpoint; not experiment execution) |
+| Review status | **Pending review** (M2A correction after first readiness checkpoint; not experiment execution) |
 | Implementation branch | `plan/m2a-experiment-readiness` |
-| Starts from | Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d` |
+| Starts from | M2A docs tip `a7a902268c7033267894df4d16a8d01d9b3be6af` (originally from M1C `837e600`) |
 | Do not merge to `main` until review acceptance | Yes |
 | M1A | **Accepted** for runtime foundations only (`cfe2e4e`) |
 | M1B | **Accepted for integration** (`f0b21bf`) |
@@ -68,7 +68,8 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M1C implementation checkpoint | `65bde8f9a84ef0113a44518818ea422cea233c02` | Verified exchange + SuperLink smoke |
 | M1C correction checkpoint | `1992605d79cbc54e2e3fa00e08700d874f66d3ed` | Naming, eval scope labels, evidence sanitise |
 | M1C reviewed tip (M2A start) | `837e60039679f7e8218074e2bf8e5d6885b1ac9d` | Status/evidence SHA record; **accepted for CPU infra scope only** |
-| M2A readiness checkpoint | `ed217fecd77181946a0294fad2e6379f48d3ed76` | Protocol, manifest, preflight, matrix (**pending review**) |
+| M2A readiness checkpoint | `ed217fecd77181946a0294fad2e6379f48d3ed76` | Protocol, manifest, preflight, matrix |
+| M2A readiness SHA record | `a7a902268c7033267894df4d16a8d01d9b3be6af` | Status/plan SHA pointers; **correction starts here** |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M2A):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
@@ -104,15 +105,17 @@ Integrated smoke + verified Flower exchange (see `docs/plan/m1c-integrated-smoke
 
 ---
 
-## In progress (M2A — experiment readiness; pending review)
+## In progress (M2A — experiment readiness; correction pending review)
 
-Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/preflight_m2a.py`):
+Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/preflight_m2a.py`, `flowertune_flexlora/m2a_manifest.py`):
 
-1. Rank–energy calibration protocol (premise test; isolated client; labelled energy boundaries).  
-2. Data and source manifest (required IDs/hashes/revisions; missing Max/Jiang assets explicit).  
-3. Offline GPU-host preflight command (no readiness claim from this CPU workstation).  
+1. Rank–energy calibration protocol (premise test; telemetry/warm-up/α clarifications).  
+2. Human + **machine-readable** source manifest (real file/hash/shard validation; missing Max/Jiang assets explicit).  
+3. Offline host preflight with **readiness profiles** and device-consistent telemetry (no readiness claim from this CPU workstation; waive never promotes calibration ready).  
 4. Remaining integration coverage: heterogeneous / adaptive-rank smoke **specification** before FM runs.  
-5. Research experiment matrix mapping integrated-paper questions to calibration, allocation, deferral, and quality–carbon–delay trade-offs.
+5. Research experiment matrix with Type A vs Type B capacity controls.
+
+**Correction tests:** `python -m pytest tests/test_m2a_preflight.py -q` → **20 passed** (helper-test stack).
 
 **Not implemented by M2A:** substantial training, paid provisioning, thesis extension code, silent data substitution, or claiming GPU/host readiness from the helper-test CPU machine.
 
@@ -128,6 +131,7 @@ Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/pr
 | Heterogeneous / adaptive-rank deployment smoke | **Not demonstrated** (M2A specifies gate; helpers only so far) |
 | Historical reproduction / GPU paper stack | Incomplete |
 | Thesis virtual-time reproduction | Blocked (missing Max source) |
+| M2A preflight unit tests (manifest/device/profiles) | **20 passed** on helper-test stack |
 | Rank–energy calibration runs | **Not started** (protocol only in M2A) |
 
 ---

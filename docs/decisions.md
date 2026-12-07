@@ -180,7 +180,7 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Treat “lower LoRA rank saves energy to a common quality target” as a **testable premise**, not an assumption. Calibration uses original numeric rank patterns (all-8, all-32, attention-32/MLP-128, all-128) on one verified foundation-model revision with identical data, token budget, effective batch, precision, target modules, and accounting boundaries. Report fixed-work quality-versus-energy **and** cumulative energy to a predeclared quality target (including non-reaching runs). Label GPU-board energy and whole-system energy separately; label fixed-power (100 W) estimates as estimates. Do not attribute per-client energy from concurrent shared-GPU measurements without a validated allocation method. |
+| **Decision** | Treat “lower LoRA rank saves energy to a common quality target” as a **testable premise**, not an assumption. Calibration uses original numeric rank patterns (all-8, all-32, attention-32/MLP-128, all-128) on one verified foundation-model revision with identical data, **actual** token/step budget (no early-stop unequal work), effective batch, precision, and target modules. Primary arm keeps **constant α** (original; α/r changes); constant-scaling is a **separate** sensitivity. Report fixed-work quality-versus-energy **and** quality-target cumulative energy (state whether repeated validation cost is included; always keep train vs eval energy separate). Label GPU-board, RAPL-domain, and whole-node energy separately; RAPL is not whole-node without coverage proof. Synchronise CUDA at window boundaries; declare sampling-gap and missing-sample policy. Do not attribute per-client energy from concurrent shared-GPU measurements without a validated allocation method. |
 | **Reason** | Integrated-paper evaluation must not collapse quality, carbon, and delay into an unverified rank→energy shortcut. |
 | **Evidence** | Protocol: `docs/plan/m2a-rank-energy-protocol.md`. Patterns from `LORA_RANK_TYPES` / `api/api_client_integration.py`. |
 | **Unresolved** | Actual calibration measurements require an authorised GPU host after preflight; not claimed by M2A docs. |
@@ -189,9 +189,9 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Record required dataset task IDs, splits, hashes, model revision, trace regions, time coverage, units, and usage restrictions in an explicit manifest. Mark unrecovered fields as **missing/unknown**. Distinguish recovered originals, historical reports, synthetic fixtures, and any proposed replacements. Do **not** download or silently substitute missing research data in M2A. Keep Max source/assets and original Jiang experiment assets explicitly missing. |
-| **Reason** | Silent substitution would falsify reproduction and attribution claims. |
-| **Evidence** | `docs/plan/m2a-source-manifest.md`; `docs/audit/missing-artifacts.md`. |
+| **Decision** | Record required dataset task IDs, splits, hashes, model revision, trace regions, time coverage, units, and usage restrictions in human docs **and** a machine-readable manifest supplied explicitly to preflight. Validate local config/tokenizer/weight shards (including index-referenced shards) and dataset/trace checksums against that manifest. Do **not** infer model readiness from a name in a file path. Do **not** download or silently substitute missing research data in M2A. Keep Max source/assets and original Jiang experiment assets explicitly missing. |
+| **Reason** | Silent substitution or path-heuristic “detection” would falsify reproduction and readiness claims. |
+| **Evidence** | `docs/plan/m2a-source-manifest.md`; `docs/plan/m2a-manifest.example.json`; `flowertune_flexlora/m2a_manifest.py`. |
 
 ## D20 — Heterogeneous / adaptive smoke gate before FM runs (M2A)
 
@@ -205,6 +205,22 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Map integrated-paper questions to four comparison axes: rank–energy calibration; relative vs fixed-threshold allocation; no deferral vs predictive deferral; quality–carbon–delay trade-offs. Include fixed-threshold/no-deferral and carbon-blind capacity-matched controls. Require pre-evaluation threshold fitting, causal forecasts, multiple trace anchors, and repeated training runs. Keep **historical reproduction** (M1-R / M1-T) separate from **corrected experiments**. Do **not** implement the missing thesis extension in M2A. |
+| **Decision** | Map integrated-paper questions to four comparison axes: rank–energy calibration; relative vs fixed-threshold allocation; no deferral vs predictive deferral; quality–carbon–delay trade-offs. Include fixed-threshold/no-deferral controls. Distinguish capacity controls: **Type A** frozen carbon-aware schedule replay (not carbon-independent) vs **Type B** carbon-independent capacity matching (e.g. predefined permutation of rank slots). Require Type B for the carbon-independence contrast; never label Type A as carbon-blind. Require pre-evaluation threshold fitting, causal forecasts, multiple trace anchors, and repeated training runs. Keep **historical reproduction** (M1-R / M1-T) separate from **corrected experiments**. Do **not** implement the missing thesis extension in M2A. |
 | **Reason** | Avoid collapsing Jiang reactive and Max thesis lineages into one unlabelled “reproduction,” and avoid coding deferral from the PDF under a fidelity claim. |
-| **Evidence** | `docs/plan/m2a-experiment-matrix.md`; three-track plan in `docs/plan/m1-source-recovery-and-revised-plan.md`; D8. |
+| **Evidence** | `docs/plan/m2a-experiment-matrix.md` §E.1.1; three-track plan in `docs/plan/m1-source-recovery-and-revised-plan.md`; D8. |
+
+## D22 — Preflight readiness profiles (M2A correction)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Separate readiness into `diagnostic`, `single_client_fixed_work_calibration`, `measured_gpu_energy`, and `federated_carbon_policy`. Report unmet and waived checks explicitly. Allow-missing/waive flags **never** set `ready_for_fm_calibration=True` when required evidence is missing. Single-client calibration/energy profiles do **not** require regional carbon traces unless accounting uses CI; federated carbon-policy profile does. |
+| **Reason** | First M2A preflight conflated diagnostics with calibration readiness and hard-coded `immutable_revision_recorded=False` / path heuristics. |
+| **Evidence** | `scripts/preflight_m2a.py`; `tests/test_m2a_preflight.py` (**20 passed** on helper-test stack). |
+
+## D23 — Device-consistent telemetry (M2A correction)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Require an explicit execution device (`cuda:N`). Map Torch logical devices to physical telemetry devices by UUID or verified `CUDA_VISIBLE_DEVICES` remapping. Evaluate VRAM (advisory) and finite nonnegative board power on that same device. Report MIG/shared/unknown mappings without claiming readiness. Advisory VRAM pass does not prove workload fit or kernel success. |
+| **Reason** | Board energy and memory must not be read from an unmapped or different GPU than the one executing the workload. |
+| **Evidence** | `map_torch_to_physical` + profile checks in `scripts/preflight_m2a.py`; unit tests for UUID mismatch and CVD mapping. |

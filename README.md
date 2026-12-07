@@ -14,7 +14,7 @@ This repository continues work on carbon-aware federated fine-tuning: clients ad
 | **M1A** — runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / GPU training still unvalidated |
 | **M1B** — evaluation and adapter-transfer helpers | **Accepted for integration** (`f0b21bf`); helper/unit-tested |
 | **M1C** — integrated CPU smoke and verified exchange | **Accepted for demonstrated CPU infrastructure only** (`837e600` on `fix/m1c-integrated-smoke`): homogeneous tiny-model SuperLink smoke + verified named exchange; **not** hetero/adaptive, GPU, or paper reproduction |
-| **M2A** — experiment readiness / rank–energy protocol | Checkpoint `ed217fe` on `plan/m2a-experiment-readiness` (protocol, manifest, preflight, matrix; **pending review**; no substantial training) |
+| **M2A** — experiment readiness / rank–energy protocol | Correction on `plan/m2a-experiment-readiness` from `a7a9022` (real manifest validation, readiness profiles, device mapping; **pending review**; no substantial training) |
 | Reproduction (full training / paper assets) | **Not passed** — original experiment artifacts still missing |
 | Thesis virtual-time reproduction | **Blocked** — missing Max Luttikhuizen source/assets |
 | Corrected experiment design (paper continuation) | Planned via M2A matrix; **not** executed in M2A |
