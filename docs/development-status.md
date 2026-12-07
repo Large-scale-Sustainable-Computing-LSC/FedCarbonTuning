@@ -72,6 +72,7 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M2A readiness SHA record | `a7a902268c7033267894df4d16a8d01d9b3be6af` | Status/plan SHA pointers; **correction starts here** |
 | M2A correction checkpoint | `a04af0494af5b78b773488045f7b6cfd52327ff8` | Real manifest validation, profiles, device mapping |
 | M2A correction SHA record | `6527622102a0dfa892fc7251b7cf82612861bf9c` | Status pointers; fail-closed validation starts here |
+| M2A fail-closed validation checkpoint | `62abcbb1033abea2a7778d5a007541354f741c0b` | Required splits, UTC traces, immutable revisions (**pending review**) |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M2A):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
@@ -118,7 +119,7 @@ Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/pr
 5. Research experiment matrix with Type A vs Type B capacity controls.
 
 **Prior correction:** `a04af0494af5b78b773488045f7b6cfd52327ff8` (profiles/device mapping).  
-**Fail-closed follow-up:** required clients/splits, UTC hourly traces via `api.trace_validation`, immutable revision rules (D24).
+**Fail-closed follow-up checkpoint:** `62abcbb1033abea2a7778d5a007541354f741c0b` — required clients/splits, UTC hourly traces via `api.trace_validation`, immutable revision rules (D24).
 
 **Tests (helper-test stack):**
 - `python -m pytest tests/test_m2a_preflight.py -q` → **32 passed**
