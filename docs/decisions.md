@@ -166,3 +166,45 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Decision** | `current_rank_type` may be `Homo`, a named `Type_*` from `LORA_RANK_TYPES`, or `Unknown`. `Unknown` is **not** a rank-policy category — it means no named bucket matched. Homogeneous null per-client configs are labelled `Homo`. Always prefer `actual_lora_rank_config_json` (installed PEFT ranks) when verifying what ran. |
 | **Reason** | The tiny-model M1C smoke reported `{"Unknown": 3}` under homo+null configs; readers need the real r/α/modules, not an invented Type_*. |
 | **Evidence** | Smoke used `distribution=homo`, `peft_lora_r=4`, `peft_lora_alpha=8`, targets `q_proj,v_proj` (see `docs/plan/m1c-smoke-evidence.md`). |
+
+## D17 — M1C acceptance scope (CPU infrastructure only)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Accept M1C at reviewed tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d` for **demonstrated homogeneous tiny-model CPU SuperLink deployment and verified named exchange only**. Do not treat that acceptance as GPU readiness, foundation-model validation, heterogeneous/adaptive-rank evidence, or paper-result reproduction. |
+| **Reason** | Explicit review instruction supersedes older “pending review” wording (D7b). Smoke evidence used `carbon-aware-enabled=false`, `distribution=homo`, and `model.backend=tiny_local`. |
+| **Evidence** | `docs/plan/m1c-smoke-evidence.md`; helper suite + SuperLink exit 0 on Win+Py3.13 CPU. |
+| **Unresolved** | Heterogeneous/adaptive-rank deployment smoke still required before foundation-model experiments (M2A gate). |
+
+## D18 — Rank–energy premise (M2A)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Treat “lower LoRA rank saves energy to a common quality target” as a **testable premise**, not an assumption. Calibration uses original numeric rank patterns (all-8, all-32, attention-32/MLP-128, all-128) on one verified foundation-model revision with identical data, token budget, effective batch, precision, target modules, and accounting boundaries. Report fixed-work quality-versus-energy **and** cumulative energy to a predeclared quality target (including non-reaching runs). Label GPU-board energy and whole-system energy separately; label fixed-power (100 W) estimates as estimates. Do not attribute per-client energy from concurrent shared-GPU measurements without a validated allocation method. |
+| **Reason** | Integrated-paper evaluation must not collapse quality, carbon, and delay into an unverified rank→energy shortcut. |
+| **Evidence** | Protocol: `docs/plan/m2a-rank-energy-protocol.md`. Patterns from `LORA_RANK_TYPES` / `api/api_client_integration.py`. |
+| **Unresolved** | Actual calibration measurements require an authorised GPU host after preflight; not claimed by M2A docs. |
+
+## D19 — Source manifest honesty (M2A)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Record required dataset task IDs, splits, hashes, model revision, trace regions, time coverage, units, and usage restrictions in an explicit manifest. Mark unrecovered fields as **missing/unknown**. Distinguish recovered originals, historical reports, synthetic fixtures, and any proposed replacements. Do **not** download or silently substitute missing research data in M2A. Keep Max source/assets and original Jiang experiment assets explicitly missing. |
+| **Reason** | Silent substitution would falsify reproduction and attribution claims. |
+| **Evidence** | `docs/plan/m2a-source-manifest.md`; `docs/audit/missing-artifacts.md`. |
+
+## D20 — Heterogeneous / adaptive smoke gate before FM runs (M2A)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Before foundation-model experiments, require a small three-client tiny-model deployment that demonstrates (1) simultaneous heterogeneous ranks, (2) at least one observed installed rank change for the same client across rounds under deterministic synthetic CI, (3) named-schema-verified exchange in both directions, (4) correctly labelled projection vs exact transfer, and (5) all-client participation with zero failures. M1C does **not** satisfy this gate. |
+| **Reason** | Homogeneous smoke left adaptive carbon-aware rank changes and hetero exchange unproven in a live Flower deployment. |
+| **Evidence** | Specified in `docs/plan/m2a-experiment-matrix.md`; helper-level hetero/adaptive tests exist but are not a deployment substitute. |
+
+## D21 — Corrected research matrix vs historical tracks (M2A)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Map integrated-paper questions to four comparison axes: rank–energy calibration; relative vs fixed-threshold allocation; no deferral vs predictive deferral; quality–carbon–delay trade-offs. Include fixed-threshold/no-deferral and carbon-blind capacity-matched controls. Require pre-evaluation threshold fitting, causal forecasts, multiple trace anchors, and repeated training runs. Keep **historical reproduction** (M1-R / M1-T) separate from **corrected experiments**. Do **not** implement the missing thesis extension in M2A. |
+| **Reason** | Avoid collapsing Jiang reactive and Max thesis lineages into one unlabelled “reproduction,” and avoid coding deferral from the PDF under a fidelity claim. |
+| **Evidence** | `docs/plan/m2a-experiment-matrix.md`; three-track plan in `docs/plan/m1-source-recovery-and-revised-plan.md`; D8. |

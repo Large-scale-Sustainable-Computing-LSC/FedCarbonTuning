@@ -13,17 +13,19 @@ This repository continues work on carbon-aware federated fine-tuning: clients ad
 | **M0** — recovery and static audit | Accepted (`a2bd703` docs on `audit/reproduction-baseline`) |
 | **M1A** — runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / GPU training still unvalidated |
 | **M1B** — evaluation and adapter-transfer helpers | **Accepted for integration** (`f0b21bf`); helper/unit-tested |
-| **M1C** — integrated CPU smoke and verified exchange | Checkpoint on `fix/m1c-integrated-smoke` (SuperLink smoke passed on helper-test host; **not** milestone acceptance) |
+| **M1C** — integrated CPU smoke and verified exchange | **Accepted for demonstrated CPU infrastructure only** (`837e600` on `fix/m1c-integrated-smoke`): homogeneous tiny-model SuperLink smoke + verified named exchange; **not** hetero/adaptive, GPU, or paper reproduction |
+| **M2A** — experiment readiness / rank–energy protocol | Checkpoint on `plan/m2a-experiment-readiness` (protocol, manifest, preflight, matrix; **pending review**; no substantial training) |
 | Reproduction (full training / paper assets) | **Not passed** — original experiment artifacts still missing |
 | Thesis virtual-time reproduction | **Blocked** — missing Max Luttikhuizen source/assets |
-| Corrected experiment design (paper continuation) | Planned later; **not** implemented by M1C |
+| Corrected experiment design (paper continuation) | Planned via M2A matrix; **not** executed in M2A |
 
 Preserved recovered baseline commit: `bf0618d606d88de50bca6da6e2f40a0d65218b98`  
 M0 documentation commit: `a2bd703b57718f16c0a61fffecaecaf64f0b974a`  
 M1A accepted runtime-foundations checkpoint: `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75`  
-M1B integration baseline: `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b`
+M1B integration baseline: `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b`  
+M1C accepted CPU-infrastructure tip: `837e60039679f7e8218074e2bf8e5d6885b1ac9d`
 
-M1A/M1B/M1C tests use **synthetic fixtures** and a tiny locally constructed causal model. They do **not** reproduce historical experiments or paper-comparable foundation-model training.
+M1A/M1B/M1C tests use **synthetic fixtures** and a tiny locally constructed causal model. They do **not** reproduce historical experiments or paper-comparable foundation-model training. M2A readiness docs do **not** claim GPU-host readiness from the helper-test CPU workstation.
 
 ## Recovered implementation (high level)
 
@@ -69,6 +71,10 @@ Do **not** silently substitute alternate datasets or traces. See `docs/audit/mis
 | `docs/audit/environment-and-hardware.md` | Environment expectations and audit-host limitations |
 | `docs/audit/missing-artifacts.md` | Missing inputs blocking reproduction |
 | `docs/audit/claim-evidence-map.md` | Claim vs evidence map and acceptance criteria |
+| `docs/plan/m2a-rank-energy-protocol.md` | M2A rank–energy calibration protocol |
+| `docs/plan/m2a-source-manifest.md` | Required data/model/trace manifest (gaps explicit) |
+| `docs/plan/m2a-experiment-matrix.md` | Adaptive smoke gate + research experiment matrix |
+| `docs/plan/m2a-preflight.md` | GPU-host preflight command and blockers |
 | `CONTRIBUTING.md` | Contributor workflow |
 
 ## Maintainers and attribution
@@ -77,11 +83,12 @@ Do **not** silently substitute alternate datasets or traces. See `docs/audit/mis
 
 **Original implementation authorship** is preserved in Git history and upstream lineage:
 
-- Primary original author: Xinyu Jiang (`xinyujiang0316`)
+- Primary original author (reactive carbon-aware federated LoRA framework): Xinyu Jiang (`xinyujiang0316`)
+- Thesis extension author (predictive deferral / fixed thresholds / virtual time): Max Luttikhuizen — **source not recovered** in this repository
 - Upstream merge source recorded in history: `https://github.com/xinyujiang0316/flowertune-flexlora`
 - License: Apache-2.0 (`LICENSE`)
 
-This continuation does **not** claim sole original authorship and does **not** imply endorsement by the original author.
+This continuation does **not** claim sole original authorship and does **not** imply endorsement by the original authors.
 
 Third-party snippets retain their existing notices (for example, streaming helpers attributed in `utils/callbacks.py`).
 

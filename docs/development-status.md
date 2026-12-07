@@ -16,6 +16,7 @@ This file is the contributor-facing status board. It is **not** an acceptance ce
 | **M1A** | Runtime foundations |
 | **M1B** | Evaluation and adapter-transfer helpers |
 | **M1C** | Integrated CPU smoke and verified exchange |
+| **M2A** | Experiment readiness and rank–energy calibration protocol |
 
 The older planning abbreviation **“M1-C”** is renamed to **corrected experiment design** (paper-continuation planning). It is **not** implemented by milestone M1C.
 
@@ -37,19 +38,22 @@ Continue carbon-aware federated fine-tuning of foundation models (Flower + LoRA)
 
 Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE results without recovered assets and passed runtime reproduction.
 
+**Attribution (preserve):** Xinyu Jiang — original reactive carbon-aware federated LoRA framework; Max Luttikhuizen — predictive-deferral and fixed-threshold thesis contribution; Adnan Tahir — continuation maintainership for the integrated paper. Do not attribute Max’s deferral/virtual-time design to the Jiang baseline, or vice versa.
+
 ---
 
 ## Current milestone and review status
 
 | Item | Value |
 |------|-------|
-| Current milestone | **M1C — integrated CPU smoke and verified exchange** |
-| Review status | **Pending review** (correction checkpoint after first M1C review findings) |
-| Implementation branch | `fix/m1c-integrated-smoke` |
-| Starts from | M1B correction `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b` |
+| Current milestone | **M2A — experiment readiness and rank–energy calibration protocol** |
+| Review status | **Pending review** (planning / readiness checkpoint; not experiment execution) |
+| Implementation branch | `plan/m2a-experiment-readiness` |
+| Starts from | Reviewed M1C tip `837e60039679f7e8218074e2bf8e5d6885b1ac9d` |
 | Do not merge to `main` until review acceptance | Yes |
 | M1A | **Accepted** for runtime foundations only (`cfe2e4e`) |
 | M1B | **Accepted for integration** (`f0b21bf`) |
+| M1C | **Accepted for demonstrated CPU infrastructure scope only** (`837e600`): homogeneous tiny-model SuperLink smoke + verified named exchange; **not** historical reproduction, GPU readiness, or heterogeneous/adaptive-rank evidence |
 
 ---
 
@@ -63,9 +67,10 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M1B integration baseline | `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b` | M1C start point |
 | M1C implementation checkpoint | `65bde8f9a84ef0113a44518818ea422cea233c02` | Verified exchange + SuperLink smoke |
 | M1C correction checkpoint | `1992605d79cbc54e2e3fa00e08700d874f66d3ed` | Naming, eval scope labels, evidence sanitise |
+| M1C reviewed tip (M2A start) | `837e60039679f7e8218074e2bf8e5d6885b1ac9d` | Status/evidence SHA record; **accepted for CPU infra scope only** |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
-**Outstanding (separate from M1C):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
+**Outstanding (separate from M2A):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
 
 ---
 
@@ -81,18 +86,34 @@ Trustworthy evaluation + adapter transfer helpers (see `docs/plan/m1b-evaluation
 
 ---
 
-## Completed implementation (M1C — checkpoint, pending review)
+## Completed implementation (M1C — accepted for CPU infrastructure only)
 
 Integrated smoke + verified Flower exchange (see `docs/plan/m1c-integrated-smoke.md`, `docs/plan/m1c-smoke-evidence.md`):
 
 - Named parameter exchange on Flower Config/metrics; legacy positional opt-in only
 - Global adapter interpretation under server PEFT α/r; client scalings not merged
 - `evaluate_global_adapter` scope gating via transfer report
-- SuperLink smoke: 3 clients × 2 rounds, tiny local model, synthetic fixtures
-- **Correction:** distributed evaluate metric aggregation preserves client `eval_scope` / `eval_split` (no unconditional `local_pre_aggregation_average` on evaluate)
-- **Correction:** smoke evidence sanitised; Unknown rank labels explained; null homo configs labelled `Homo` with `actual_lora_rank_config_json`
+- SuperLink smoke: 3 clients × 2 rounds, **homogeneous** tiny local model, synthetic fixtures
+- Correction: distributed evaluate metric aggregation preserves client `eval_scope` / `eval_split`
+- Correction: smoke evidence sanitised; null homo configs labelled `Homo` with `actual_lora_rank_config_json`
 
-**Not implemented by M1C:** forecasting, deferral, thesis reconstruction, **corrected experiment design**, FM-weight training runs.
+**Accepted scope:** demonstrated **homogeneous** tiny-model deployment and verified named exchange on a CPU helper-test host.
+
+**Not claimed by M1C acceptance:** heterogeneous / adaptive-rank federated smoke, foundation-model training, GPU energy readiness, forecasting, deferral, thesis reconstruction, or corrected experiment execution.
+
+---
+
+## In progress (M2A — experiment readiness; pending review)
+
+Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/preflight_m2a.py`):
+
+1. Rank–energy calibration protocol (premise test; isolated client; labelled energy boundaries).  
+2. Data and source manifest (required IDs/hashes/revisions; missing Max/Jiang assets explicit).  
+3. Offline GPU-host preflight command (no readiness claim from this CPU workstation).  
+4. Remaining integration coverage: heterogeneous / adaptive-rank smoke **specification** before FM runs.  
+5. Research experiment matrix mapping integrated-paper questions to calibration, allocation, deferral, and quality–carbon–delay trade-offs.
+
+**Not implemented by M2A:** substantial training, paid provisioning, thesis extension code, silent data substitution, or claiming GPU/host readiness from the helper-test CPU machine.
 
 ---
 
@@ -100,11 +121,13 @@ Integrated smoke + verified Flower exchange (see `docs/plan/m1c-integrated-smoke
 
 | Category | Status |
 |----------|--------|
-| Helper / unit tests (`tests/`) | Passed on M1C stack (re-run after labelling correction) |
+| Helper / unit tests (`tests/`) | Passed on M1C stack |
 | Integrated wire-path test | Passed |
-| Real Flower SuperLink deployment smoke | Passed on helper-test host; Ray simulation blocked (Win+Py3.13) |
+| Real Flower SuperLink deployment smoke | Passed on helper-test host (**homo** tiny model); Ray simulation blocked (Win+Py3.13) |
+| Heterogeneous / adaptive-rank deployment smoke | **Not demonstrated** (M2A specifies gate; helpers only so far) |
 | Historical reproduction / GPU paper stack | Incomplete |
 | Thesis virtual-time reproduction | Blocked (missing Max source) |
+| Rank–energy calibration runs | **Not started** (protocol only in M2A) |
 
 ---
 
@@ -112,19 +135,34 @@ Integrated smoke + verified Flower exchange (see `docs/plan/m1c-integrated-smoke
 
 | Blocker | Impact |
 |---------|--------|
-| Original Jiang `config/` traces + partitions | Blocks reactive historical reproduction |
-| Max Luttikhuizen thesis source/assets | Blocks thesis virtual-time reproduction |
-| Paper-comparable GPU stack | Blocks paper-comparable runtime claims |
-| Ray / `flwr[simulation]` on Win+Py3.13 | Simulation backend unavailable here |
+| Original Jiang `config/` traces + partitions | Blocks reactive historical reproduction and calibrated FM data claims |
+| Max Luttikhuizen thesis source/assets | Blocks thesis virtual-time reproduction; M2A must not implement the missing extension |
+| Exact Natural Instructions task IDs / split hashes | Manifest records as **unknown / missing** until recovered |
+| Verified immutable Hub model revision | Required before FM calibration; not yet recorded from a local snapshot |
+| Paper-comparable GPU stack + power telemetry | Blocks paper-comparable energy claims; preflight must pass on the GPU host |
+| Ray / `flwr[simulation]` on Win+Py3.13 | Simulation backend unavailable on helper-test host |
 
 ---
 
-## Next permitted step (after M1C review)
+## Documented conflicts (do not silently resolve)
+
+| Conflict | Resolution for M2A |
+|----------|--------------------|
+| Status previously listed M1C as pending review; task instruction accepts M1C for CPU infra only | **Accepted:** M1C accepted for demonstrated CPU scope; next work is M2A |
+| Jiang write-up anchor `2024-07-10 18:40 UTC` vs config default `2024-07-10T18:00:00+00:00` | Record both; do not pick one silently for paper claims |
+| Code CSV names `*_2025_hourly.csv` vs experimental write-ups citing 2024 windows | Manifest keeps names as expected by code; coverage years remain **missing/unknown** |
+| Jiang US region **LDWP** vs thesis **BANC** | Keep separate tracks; never merge region sets without labelled substitution |
+| Comment “max rank 64” vs `Type_1` numeric ranks of **128** | Prefer `LORA_RANK_TYPES` numerics for calibration patterns |
+
+---
+
+## Next permitted step (after M2A review)
 
 **Do not merge to `main`.** After review acceptance, candidate increments (separately reviewed):
 
-1. Asset recovery — legitimate reactive `config/` artifacts (checksummed).  
-2. M1A trailer cleanup (authorised force-with-lease only).  
-3. **M1-T** — only if thesis source revision is recovered.  
-4. **Corrected experiment design** cards (formerly “M1-C”; not the M1C smoke milestone).  
-5. Optional: Ray-capable host re-run via `local-simulation`.
+1. Asset recovery — legitimate reactive `config/` artifacts (checksummed) and verified model revision.  
+2. Heterogeneous / adaptive-rank smoke on an authorised host (tiny model first).  
+3. Rank–energy calibration runs **only** after GPU-host preflight passes and explicit experiment authorisation.  
+4. M1A trailer cleanup (authorised force-with-lease only).  
+5. **M1-T** — only if thesis source revision is recovered.  
+6. Corrected experiment design implementation cards (not the M1C smoke milestone).
