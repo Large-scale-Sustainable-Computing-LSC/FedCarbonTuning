@@ -5,7 +5,7 @@ Infrastructure validation only. Not scientific paper evidence.
 - Generated (UTC): `2026-12-07T14:33:06.252311+00:00`
 - Branch: `fix/m1c-integrated-smoke`
 - Implementation checkpoint: `65bde8f9a84ef0113a44518818ea422cea233c02`
-- Correction checkpoint: see branch tip after docs/labelling fixes
+- Correction checkpoint: `1992605d79cbc54e2e3fa00e08700d874f66d3ed`
 
 ## Environment
 

@@ -62,6 +62,7 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M1A accepted runtime foundations | `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75` | Runtime foundations |
 | M1B integration baseline | `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b` | M1C start point |
 | M1C implementation checkpoint | `65bde8f9a84ef0113a44518818ea422cea233c02` | Verified exchange + SuperLink smoke |
+| M1C correction checkpoint | `1992605d79cbc54e2e3fa00e08700d874f66d3ed` | Naming, eval scope labels, evidence sanitise |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M1C):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
