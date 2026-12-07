@@ -27,13 +27,90 @@ class AggregationError(ValueError):
     """Raised when aggregation inputs are invalid."""
 
 
+def _summarize_eval_scopes_and_splits(
+    metrics: List[Tuple[int, Dict]],
+) -> Dict[str, object]:
+    """Derive aggregated scope/split labels from per-client evaluation fields.
+
+    Fit metrics that report ``eval_scope=local_pre_aggregation`` stay labelled
+    ``local_pre_aggregation_average``. Distributed Flower *evaluate* results keep
+    the clients' actual scope/split; mixed values are reported explicitly.
+    """
+    import json
+
+    from flowertune_flexlora.evaluation import METRIC_SCOPE_LOCAL_PRE_AGG
+
+    scopes = [
+        str(m["eval_scope"])
+        for _, m in metrics
+        if isinstance(m, dict) and m.get("eval_scope") is not None
+    ]
+    splits = [
+        str(m["eval_split"])
+        for _, m in metrics
+        if isinstance(m, dict) and m.get("eval_split") is not None
+    ]
+    unique_scopes = sorted(set(scopes))
+    unique_splits = sorted(set(splits))
+    has_train = any(
+        isinstance(m, dict) and "train_loss" in m for _, m in metrics
+    )
+
+    out: Dict[str, object] = {}
+    if not unique_scopes:
+        # Legacy / incomplete client payloads.
+        if has_train:
+            out["metrics_scope"] = "local_pre_aggregation_average"
+            out["metrics_scope_note"] = (
+                "Averaged local client fit metrics; not global aggregated-adapter evaluation"
+            )
+        else:
+            out["metrics_scope"] = "unspecified"
+            out["metrics_scope_note"] = (
+                "Client metrics lacked eval_scope; scope left unspecified"
+            )
+    elif unique_scopes == [METRIC_SCOPE_LOCAL_PRE_AGG]:
+        out["metrics_scope"] = "local_pre_aggregation_average"
+        out["eval_scope"] = METRIC_SCOPE_LOCAL_PRE_AGG
+        out["metrics_scope_note"] = (
+            "Averaged local pre-aggregation client metrics; "
+            "not global aggregated-adapter evaluation"
+        )
+    elif len(unique_scopes) == 1:
+        scope = unique_scopes[0]
+        out["metrics_scope"] = scope
+        out["eval_scope"] = scope
+        out["metrics_scope_note"] = (
+            f"Averaged client evaluation metrics with uniform eval_scope={scope}"
+        )
+    else:
+        out["metrics_scope"] = "mixed_evaluation_scopes"
+        out["eval_scope"] = "mixed_evaluation_scopes"
+        out["metrics_scopes_json"] = json.dumps(unique_scopes)
+        out["metrics_scope_note"] = (
+            "Clients reported differing eval_scope values; numeric averages may "
+            "mix incompatible model scopes — inspect metrics_scopes_json"
+        )
+
+    if unique_splits:
+        if len(unique_splits) == 1:
+            out["eval_split"] = unique_splits[0]
+        else:
+            out["eval_split"] = "mixed"
+            out["eval_splits_json"] = json.dumps(unique_splits)
+    return out
+
+
 def weighted_average(metrics: List[Tuple[int, Dict]]) -> Dict:
     """Aggregate numeric metrics using relevant evaluation sample counts.
 
     Missing metric keys are skipped (not treated as zero). When a client
     reports ``eval_num_examples`` / ``val_num_examples``, that count is used
     for evaluation metrics instead of the training ``num_examples`` tuple slot.
-    Averaged local scores are **not** labelled as global-adapter performance.
+
+    Scope labelling follows client ``eval_scope`` / ``eval_split`` when present:
+    local pre-aggregation fit averages stay ``local_pre_aggregation_average``;
+    distributed evaluate results preserve the reported scope/split (or mark mixed).
     """
     from flowertune_flexlora.evaluation import weighted_metric_average
 
@@ -76,11 +153,11 @@ def weighted_average(metrics: List[Tuple[int, Dict]]) -> Dict:
         total = sum(n for n, _ in train_entries)
         aggregated["train_loss"] = sum(n * m["train_loss"] for n, m in train_entries) / total
 
-    if aggregated:
-        aggregated["metrics_scope"] = "local_pre_aggregation_average"
-        aggregated["metrics_scope_note"] = (
-            "Averaged local client metrics; not global aggregated-adapter evaluation"
-        )
+    if aggregated or any(
+        isinstance(m, dict) and (m.get("eval_scope") or m.get("eval_split"))
+        for _, m in metrics
+    ):
+        aggregated.update(_summarize_eval_scopes_and_splits(metrics))
     return aggregated
 
 

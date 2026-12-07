@@ -79,6 +79,14 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Reason** | Preserve recoverable history and authorship while enabling staged review. |
 | **Unresolved** | Release/tag policy after multi-milestone acceptance. |
 
+## D7b — Task-instruction precedence
+
+| Field | Content |
+|-------|---------|
+| **Decision** | The latest **explicit task instruction** supersedes older `docs/development-status.md` wording for that task. Update status/decisions to match. Pause only for unresolved scientific conflicts or destructive-action conflicts (merge, force-push, discard, unauthorised expensive experiments). |
+| **Reason** | Avoid blocking authorised milestone work on stale “do not start automatically” text after an explicit go-ahead. |
+| **Evidence** | M1C started from `f0b21bf` under explicit authorisation while status still listed M1B as pending. |
+
 ## D8 — Thesis extension handling
 
 | Field | Content |
@@ -108,12 +116,13 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Evidence** | Helper suite **65 passed**; Flower `serde.metrics_to_proto` round-trip for Scalar metrics. |
 | **Unresolved** | Exact generation hyperparameters used in any external manuscript figures. |
 
-## D11 — Validation / test / global metric scope (M1B)
+## D11 — Validation / test / global metric scope (M1B/M1C)
 
 | Field | Content |
 |-------|---------|
-| **Decision** | Validation is the default Flower evaluation split and drives early stopping. Test evaluation requires an explicit config action (`final_test` / `evaluate_on_test` / `eval_split=test`). After loading global parameters, scope is `client_rank_projection_of_global_adapter` unless exact same-rank transfer with verified `s*B@A` preservation justifies `global_aggregated_adapter`. Averaged local scores remain `local_pre_aggregation_average`. Metric aggregation skips missing keys and weights by relevant eval/train counts. Flower metrics must be Scalar-compatible (`generation_config_json` string). |
-| **Reason** | Prevent silent test use and prevent projected global adapters being mislabelled as local or full-global models. |
+| **Decision** | Validation is the default Flower evaluation split and drives early stopping. Test evaluation requires an explicit config action (`final_test` / `evaluate_on_test` / `eval_split=test`). After loading global parameters, scope is `client_rank_projection_of_global_adapter` unless exact same-rank transfer with verified `s*B@A` preservation justifies `global_aggregated_adapter`. **Fit** metric averages that share `eval_scope=local_pre_aggregation` are labelled `local_pre_aggregation_average`. **Distributed evaluate** aggregation must preserve clients’ reported `eval_scope` and `eval_split`; if they differ, report `mixed_evaluation_scopes` / `mixed` explicitly — never unconditionally stamp evaluate results as `local_pre_aggregation_average`. Metric aggregation skips missing keys and weights by relevant eval/train counts. Flower metrics must be Scalar-compatible (`generation_config_json` string). |
+| **Reason** | Prevent silent test use, prevent projected adapters being mislabelled as local/full-global, and prevent server evaluate summaries from inheriting fit-only scope labels. |
+| **Evidence** | Regression tests in `tests/test_aggregation.py` for uniform projection scope and mixed scope/split aggregation. |
 | **Unresolved** | Wiring of production server-round global eval to recovered held-out corpora (assets still missing). |
 
 ## D12 — Adapter transfer and PEFT rank changes (M1B)
@@ -142,3 +151,18 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Decision** | Build `TrainingArguments` by probing the installed transformers signature. Prefer `eval_strategy`; map legacy `group_by_length` to `train_sampling_strategy='group_by_length'` when present; omit unsupported kwargs. |
 | **Reason** | transformers **5.26.0** removed `group_by_length` as a direct kwarg; smoke exposed the incompatibility. |
 | **Evidence** | Integrated wire test + SuperLink smoke on transformers 5.26.0. |
+
+## D15 — Milestone IDs vs corrected experiment design
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Standard IDs: **M1A** = runtime foundations; **M1B** = evaluation and adapter-transfer helpers; **M1C** = integrated CPU smoke and verified exchange. The planning track formerly abbreviated **“M1-C”** is named **corrected experiment design** and must not be described as implemented by M1C. |
+| **Reason** | Avoid documentation collision between the smoke milestone and later paper-continuation design work. |
+
+## D16 — Traditional rank-type labels vs actual ranks (M1C)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | `current_rank_type` may be `Homo`, a named `Type_*` from `LORA_RANK_TYPES`, or `Unknown`. `Unknown` is **not** a rank-policy category — it means no named bucket matched. Homogeneous null per-client configs are labelled `Homo`. Always prefer `actual_lora_rank_config_json` (installed PEFT ranks) when verifying what ran. |
+| **Reason** | The tiny-model M1C smoke reported `{"Unknown": 3}` under homo+null configs; readers need the real r/α/modules, not an invented Type_*. |
+| **Evidence** | Smoke used `distribution=homo`, `peft_lora_r=4`, `peft_lora_alpha=8`, targets `q_proj,v_proj` (see `docs/plan/m1c-smoke-evidence.md`). |

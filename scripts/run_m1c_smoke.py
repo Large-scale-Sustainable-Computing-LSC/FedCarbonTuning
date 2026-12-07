@@ -48,6 +48,25 @@ def _venv_bin(name: str) -> Path:
     raise FileNotFoundError(f"Could not find executable {name}")
 
 
+def _portable_path(path: str | Path) -> str:
+    """Replace machine-specific absolute prefixes with portable placeholders."""
+    text = str(path)
+    root = str(REPO_ROOT)
+    venv = str(Path(sys.executable).parent.parent)
+    if text.startswith(root):
+        text = "<repo-root>" + text[len(root) :]
+    if text.startswith(venv):
+        text = "<venv>" + text[len(venv) :]
+    # Normalise separators in committed evidence.
+    return text.replace("\\", "/")
+
+
+def _strip_ansi(text: str) -> str:
+    import re
+
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 def _env_spec() -> dict:
     import flwr
     import peft
@@ -55,15 +74,15 @@ def _env_spec() -> dict:
     import transformers
 
     return {
-        "python": sys.version.replace("\n", " "),
-        "executable": sys.executable,
+        "python": sys.version.split()[0],
+        "executable": _portable_path(sys.executable),
         "platform": sys.platform,
         "torch": torch.__version__,
         "cuda_available": bool(torch.cuda.is_available()),
         "flwr": flwr.__version__,
         "peft": peft.__version__,
         "transformers": transformers.__version__,
-        "cwd": str(REPO_ROOT),
+        "cwd": "<repo-root>",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -308,24 +327,32 @@ def terminate(proc: subprocess.Popen | None) -> None:
 
 def write_evidence(evidence: dict) -> None:
     EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+    env = dict(evidence.get("env", {}))
+    # Ensure portable paths even if callers passed absolutes earlier.
+    for key in ("executable", "cwd"):
+        if key in env:
+            env[key] = _portable_path(env[key])
+    commands = [_portable_path(c) for c in evidence.get("commands", [])]
+    log_tail = _strip_ansi(str(evidence.get("log_tail") or ""))
+    log_tail = _portable_path(log_tail)
     lines = [
         "# M1C integrated smoke evidence",
         "",
         "Infrastructure validation only. Not scientific paper evidence.",
         "",
-        f"- Generated (UTC): `{evidence.get('env', {}).get('timestamp_utc', '')}`",
-        f"- Branch intent: `fix/m1c-integrated-smoke`",
+        f"- Generated (UTC): `{env.get('timestamp_utc', '')}`",
+        "- Branch: `fix/m1c-integrated-smoke`",
         "",
         "## Environment",
         "",
         "```json",
-        json.dumps(evidence.get("env", {}), indent=2),
+        json.dumps(env, indent=2),
         "```",
         "",
         "## Commands",
         "",
     ]
-    for cmd in evidence.get("commands", []):
+    for cmd in commands:
         lines.append(f"- `{cmd}`")
     lines.extend(
         [
@@ -346,9 +373,9 @@ def write_evidence(evidence: dict) -> None:
         ]
     )
     for note in evidence.get("notes", []):
-        lines.append(f"- {note}")
-    if evidence.get("log_tail"):
-        lines.extend(["", "## Log tail", "", "```", evidence["log_tail"][-4000:], "```"])
+        lines.append(f"- {_portable_path(_strip_ansi(str(note)))}")
+    if log_tail.strip():
+        lines.extend(["", "## Log tail", "", "```", log_tail[-4000:], "```"])
     EVIDENCE_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote evidence to {EVIDENCE_PATH}")
 

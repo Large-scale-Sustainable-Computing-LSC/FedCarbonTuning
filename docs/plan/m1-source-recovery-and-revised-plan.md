@@ -133,7 +133,9 @@ Do **not** collapse these into one “reproduction” claim.
 
 **Historical assumption label:** “Thesis simulation profile — not a validated physical multi-site deployment.”
 
-### Track M1-C — Corrected experiments (paper continuation)
+### Track — Corrected experiment design (paper continuation)
+
+**Formerly abbreviated “M1-C”.** That label is retired to avoid collision with milestone **M1C** (integrated CPU smoke / verified exchange). This track is **planning only** here and is **not** implemented by M1C.
 
 **Target:** Scientifically tightened experiments for the continuation paper — may build on both lineages but must fix causal and evaluation defects.
 
@@ -153,7 +155,7 @@ Do **not** collapse these into one “reproduction” claim.
 1. **Recover Max artifacts** (code revision SHA, traces checksums, decision/metrics logs) — gated by Max / supervisors.  
 2. **M1-R** identity + replay + missing Jiang `config/` (parallelisable).  
 3. **M1-T** only after code recovery; else pause.  
-4. **M1-C** design cards after R/T protocols are explicit; then implement corrections without rewriting history of either author’s claims.
+4. **Corrected experiment design** cards after R/T protocols are explicit; then implement corrections without rewriting history of either author’s claims. (Not the M1C smoke milestone.)
 
 ---
 

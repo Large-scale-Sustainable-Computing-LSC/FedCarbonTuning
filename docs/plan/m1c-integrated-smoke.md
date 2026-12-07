@@ -3,7 +3,8 @@
 **Branch:** `fix/m1c-integrated-smoke`  
 **Starts from:** M1B correction checkpoint `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b`  
 **Status:** Implementation checkpoint `65bde8f9a84ef0113a44518818ea422cea233c02` (not milestone acceptance)  
-**Distinct from plan-track “M1-C”** (corrected experiment cards): this increment is infrastructure validation only.
+
+**Naming:** M1C = integrated CPU smoke and verified exchange. The separate planning track formerly abbreviated “M1-C” is now called **corrected experiment design** and was **not** implemented by this milestone.
 
 ## Scope
 

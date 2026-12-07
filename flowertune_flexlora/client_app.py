@@ -454,27 +454,59 @@ class LoRAClient(NumPyClient):
         self._cleanup_memory()
     
     def _get_traditional_rank_type(self, config: Dict[str, Scalar]) -> str:
-        """Determine rank type in traditional mode from server configuration."""
+        """Determine rank type label in traditional mode from server configuration.
+
+        ``Homo`` means homogeneous / no per-client pattern (explicit JSON null or
+        absent configs). ``Type_*`` is returned only when the pattern matches a
+        known ``LORA_RANK_TYPES`` entry. Otherwise ``Unknown`` — not a policy
+        category; inspect ``actual_lora_rank_config_json`` for the real ranks.
+        """
         if "client_lora_configs_json" not in config:
             return "Homo"
-        
+
         try:
             client_lora_configs = json.loads(config["client_lora_configs_json"])
-            client_config = client_lora_configs.get(str(self.client_id))
-            
-            if not client_config:
+            if str(self.client_id) in client_lora_configs:
+                client_config = client_lora_configs.get(str(self.client_id))
+            elif self.client_id in client_lora_configs:
+                client_config = client_lora_configs.get(self.client_id)
+            else:
                 return "Unknown"
-            
-            # Find matching rank type
+
+            # Homogeneous traditional mode stores per-client null patterns.
+            if client_config is None:
+                return "Homo"
+
             from api.api_client_integration import LORA_RANK_TYPES
+
             for rank_type, rank_config in LORA_RANK_TYPES.items():
                 if client_config == rank_config:
                     return rank_type
-            
+
+            # Pattern present but not a named Type_* bucket.
             return "Unknown"
-            
-        except (json.JSONDecodeError, KeyError):
+
+        except (json.JSONDecodeError, KeyError, TypeError):
             return "Unknown"
+
+    def _actual_lora_rank_config(self) -> Optional[Dict[str, int]]:
+        """Return the rank pattern actually installed on the local model."""
+        if self.current_rank_config:
+            return {str(k): int(v) for k, v in dict(self.current_rank_config).items()}
+        if self.model is None:
+            return None
+        # Homogeneous / deferred pattern: report PEFT module ranks (not Type_*).
+        from peft.tuners.lora.layer import LoraLayer
+
+        ranks: Dict[str, int] = {}
+        for module_name, module in self.model.named_modules():
+            if not isinstance(module, LoraLayer):
+                continue
+            short = module_name.rsplit(".", 1)[-1]
+            for adapter_name, rank in getattr(module, "r", {}).items():
+                ranks[short] = int(rank)
+                ranks[f"{short}:{adapter_name}"] = int(rank)
+        return ranks or None
     
     def fit(self, parameters: NDArrays, config: Dict[str, Scalar]) -> Tuple[NDArrays, int, Dict]:
         """Train model on local dataset; validate on the validation split only."""
@@ -659,6 +691,18 @@ class LoRAClient(NumPyClient):
                 metrics.setdefault(
                     "emission_accounting_label",
                     "synthetic_test_fixed_power_estimate",
+                )
+
+            actual_ranks = self._actual_lora_rank_config()
+            if actual_ranks is not None:
+                metrics["actual_lora_rank_config_json"] = json.dumps(
+                    actual_ranks, sort_keys=True
+                )
+            if metrics.get("current_rank_type") == "Unknown":
+                metrics["rank_type_note"] = (
+                    "current_rank_type=Unknown means the installed pattern did not "
+                    "match a named LORA_RANK_TYPES bucket; see "
+                    "actual_lora_rank_config_json for the real ranks (not a policy category)."
                 )
 
             # Verified exchange metadata for the returned update (names + snapshot).

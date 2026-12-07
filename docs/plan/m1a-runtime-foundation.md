@@ -10,7 +10,7 @@
 |-------|------------------|
 | **Reactive implementation** | Runtime foundations corrected in code; **original experimental assets still missing** |
 | **Thesis virtual-time reproduction** | Still **blocked** (missing Max source + supporting assets) — see `m1-source-recovery-and-revised-plan.md` |
-| **Corrected integrated-paper experiments** | **Planned** (M1-C); not implemented here |
+| **Corrected experiment design** (paper continuation) | **Planned**; not implemented here (distinct from milestone M1C smoke) |
 
 ## Behavioural changes vs recovered baseline
 

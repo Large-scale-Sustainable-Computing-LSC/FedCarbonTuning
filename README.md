@@ -11,12 +11,12 @@ This repository continues work on carbon-aware federated fine-tuning: clients ad
 | Milestone | Status |
 |-----------|--------|
 | **M0** — recovery and static audit | Accepted (`a2bd703` docs on `audit/reproduction-baseline`) |
-| **M1A** — reactive runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / GPU training still unvalidated |
-| **M1B** — trustworthy evaluation + adapter transfer | **Accepted for integration** (`f0b21bf`); helper/unit-tested |
-| **M1C** — integrated CPU smoke + verified adapter exchange | Checkpoint on `fix/m1c-integrated-smoke` (SuperLink smoke passed on helper-test host; **not** milestone acceptance) |
+| **M1A** — runtime foundations | **Accepted for runtime foundations only** (`cfe2e4e` on `fix/m1a-runtime-foundation`); historical reproduction / GPU training still unvalidated |
+| **M1B** — evaluation and adapter-transfer helpers | **Accepted for integration** (`f0b21bf`); helper/unit-tested |
+| **M1C** — integrated CPU smoke and verified exchange | Checkpoint on `fix/m1c-integrated-smoke` (SuperLink smoke passed on helper-test host; **not** milestone acceptance) |
 | Reproduction (full training / paper assets) | **Not passed** — original experiment artifacts still missing |
 | Thesis virtual-time reproduction | **Blocked** — missing Max Luttikhuizen source/assets |
-| Corrected integrated-paper experiments (plan M1-C) | Planned (later; distinct from M1C smoke) |
+| Corrected experiment design (paper continuation) | Planned later; **not** implemented by M1C |
 
 Preserved recovered baseline commit: `bf0618d606d88de50bca6da6e2f40a0d65218b98`  
 M0 documentation commit: `a2bd703b57718f16c0a61fffecaecaf64f0b974a`  
