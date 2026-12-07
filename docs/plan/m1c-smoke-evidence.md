@@ -3,7 +3,8 @@
 Infrastructure validation only. Not scientific paper evidence.
 
 - Generated (UTC): `2026-12-07T14:33:06.252311+00:00`
-- Branch intent: `fix/m1c-integrated-smoke`
+- Branch: `fix/m1c-integrated-smoke`
+- Checkpoint: `65bde8f9a84ef0113a44518818ea422cea233c02`
 
 ## Environment
 

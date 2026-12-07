@@ -49,6 +49,7 @@ Prior text listed M1B as pending review / “do not start next work.” Authoris
 | M1A correction / accepted runtime foundations | `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75` | Review corrections |
 | M1B first checkpoint | `45f2130d7b8129d10b26135e03fc3ca0830a5437` | Initial evaluation + transfer |
 | M1B correction / integration baseline | `f0b21bf3f5309a868cfcf90676a9c6fbbb0c3a3b` | M1C start point |
+| M1C implementation checkpoint | `65bde8f9a84ef0113a44518818ea422cea233c02` | Verified exchange + SuperLink smoke |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M1C):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only. Not folded into M1C commits.
