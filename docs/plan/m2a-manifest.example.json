@@ -2,11 +2,16 @@
   "manifest_version": 1,
   "provenance": {
     "class": "missing_original",
-    "notes": "Fill only with recovered or review-approved assets. Do not download from preflight."
+    "notes": "Fill only with recovered or review-approved assets. Local sha256 verifies on-disk bytes only; it does not prove binding to a claimed upstream commit. Do not download from preflight."
+  },
+  "run": {
+    "profile": "single_client_fixed_work_calibration",
+    "expected_client_ids": [0],
+    "required_splits": ["training", "eval"]
   },
   "model": {
     "model_id": "datajuicer/LLaMA-1B-dj-refine-150B",
-    "immutable_revision": "<hub-revision-or-commit-sha>",
+    "immutable_revision": "0123456789abcdef0123456789abcdef01234567",
     "local_snapshot_path": "<absolute-snapshot-dir>",
     "config_file": { "path": "config.json", "sha256": "<hex>" },
     "tokenizer_files": [
@@ -29,14 +34,16 @@
         "client_id": 0,
         "splits": {
           "training": { "path": "0/local_training_0.json", "sha256": "<hex>" },
-          "eval": { "path": "0/local_eval_0.json", "sha256": "<hex>" },
-          "test": { "path": "0/local_test_0.json", "sha256": "<hex>" }
+          "eval": { "path": "0/local_eval_0.json", "sha256": "<hex>" }
         }
       }
     ]
   },
   "traces": {
     "path_root": "<optional-root>",
+    "resolution": "1h",
+    "coverage_utc_start": "2024-07-10T18:00:00+00:00",
+    "coverage_utc_end": "2024-07-10T19:00:00+00:00",
     "required_for_profiles": ["federated_carbon_policy"],
     "clients": [
       {
@@ -48,9 +55,7 @@
           "timestamp_column": "Datetime (UTC)",
           "intensity_column": "Carbon intensity gCO₂eq/kWh (direct)",
           "units": "gCO2eq/kWh"
-        },
-        "coverage_utc_start": "2024-07-10T00:00:00+00:00",
-        "coverage_utc_end": "2024-07-11T00:00:00+00:00"
+        }
       }
     ]
   }

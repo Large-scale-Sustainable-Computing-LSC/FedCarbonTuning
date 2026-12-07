@@ -47,6 +47,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from flowertune_flexlora.m2a_manifest import (  # noqa: E402
     load_manifest,
+    merge_run_requirements,
     validate_manifest,
 )
 
@@ -889,19 +890,42 @@ def run_preflight(
             need_traces = "manifest_traces" in required
             need_datasets = "manifest_datasets" in required
             need_model = "manifest_model" in required
+            try:
+                run_req = merge_run_requirements(profile, manifest_data)
+            except ValueError as exc:
+                run_req = None
+                notes.append(f"run requirements error: {exc}")
             if probes.get("manifest_validate"):
                 manifest_result = probes["manifest_validate"](
                     manifest_data,
                     require_traces=need_traces,
                     require_datasets=need_datasets,
                     require_model=need_model,
+                    profile=profile,
+                    run_requirements=run_req,
+                )
+            elif run_req is None:
+                from flowertune_flexlora.m2a_manifest import ManifestValidationResult
+
+                manifest_result = ManifestValidationResult(
+                    ok=False,
+                    errors=[f"run requirements invalid"],
+                    model_ok=False,
+                    datasets_ok=False,
+                    traces_ok=False,
+                    revision_ok=False,
                 )
             else:
+                # Profile declares required clients/splits; force asset flags from profile checks.
+                run_req.require_traces = need_traces
+                run_req.require_datasets = need_datasets
+                run_req.require_model = need_model
+                if need_traces:
+                    run_req.require_coverage_bounds = True
                 manifest_result = validate_manifest(
                     manifest_data,
-                    require_traces=need_traces,
-                    require_datasets=need_datasets,
-                    require_model=need_model,
+                    run_requirements=run_req,
+                    profile=profile,
                 )
             evid = manifest_result.to_dict()
             checks.append(

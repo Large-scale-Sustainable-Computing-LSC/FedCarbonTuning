@@ -14,12 +14,15 @@ Human tables below remain the audit view. Preflight requires an explicit JSON ma
 
 Required fields when claiming model readiness:
 
-- `model.model_id`, `model.immutable_revision`, `model.local_snapshot_path`
-- `model.config_file` path + sha256
-- `model.tokenizer_files[]` path + sha256
-- Weight index and/or `weight_files[]` with sha256 for **every** shard referenced by the index
-- Dataset split paths + sha256
-- Trace path/schema/coverage/sha256 when the selected preflight profile requires traces
+- `model.model_id`, `model.local_snapshot_path`
+- `model.immutable_revision`: **40-char hex** git/Hub commit id, **or** `content_addressed_local_snapshot` `{algorithm: sha256, digest}` verified against listed local files
+- Rejected: placeholders (`<...>`), mutable names (`main`/`latest`/`HEAD`), short SHAs, tag-like strings
+- `model.config_file` path + sha256; tokenizer files; weight index + **every** referenced shard sha256
+- `run.expected_client_ids` / `run.required_splits` (profile defaults apply): calibration requires `training`+`eval` only (not `test` unless declared)
+- Dataset split paths + sha256 for every required client/split; duplicate client IDs and empty split maps fail
+- When traces required: timezone-aware UTC coverage bounds, hourly resolution, complete hour bins, finite nonnegative intensities, supported units, client/region match; optional `forecast_lookback_hours` extends the required start. Uses `api.trace_validation.validate_carbon_dataframe` (no imputation)
+
+**Verified locally vs asserted provenance:** local sha256 checks verify on-disk bytes only. They do **not** prove that those bytes correspond to a claimed upstream commit unless that binding is separately evidenced.
 
 Do **not** infer readiness from a Hub id appearing in a cache path. Do **not** download missing files from preflight.
 

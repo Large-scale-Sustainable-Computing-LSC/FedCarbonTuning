@@ -47,9 +47,9 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | Item | Value |
 |------|-------|
 | Current milestone | **M2A — experiment readiness and rank–energy calibration protocol** |
-| Review status | **Pending review** (M2A correction after first readiness checkpoint; not experiment execution) |
+| Review status | **Pending review** (M2A fail-closed manifest correction; not experiment execution) |
 | Implementation branch | `plan/m2a-experiment-readiness` |
-| Starts from | M2A docs tip `a7a902268c7033267894df4d16a8d01d9b3be6af` (originally from M1C `837e600`) |
+| Starts from | M2A tip `6527622102a0dfa892fc7251b7cf82612861bf9c` |
 | Do not merge to `main` until review acceptance | Yes |
 | M1A | **Accepted** for runtime foundations only (`cfe2e4e`) |
 | M1B | **Accepted for integration** (`f0b21bf`) |
@@ -70,7 +70,8 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M1C reviewed tip (M2A start) | `837e60039679f7e8218074e2bf8e5d6885b1ac9d` | Status/evidence SHA record; **accepted for CPU infra scope only** |
 | M2A readiness checkpoint | `ed217fecd77181946a0294fad2e6379f48d3ed76` | Protocol, manifest, preflight, matrix |
 | M2A readiness SHA record | `a7a902268c7033267894df4d16a8d01d9b3be6af` | Status/plan SHA pointers; **correction starts here** |
-| M2A correction checkpoint | `a04af0494af5b78b773488045f7b6cfd52327ff8` | Real manifest validation, profiles, device mapping (**pending review**) |
+| M2A correction checkpoint | `a04af0494af5b78b773488045f7b6cfd52327ff8` | Real manifest validation, profiles, device mapping |
+| M2A correction SHA record | `6527622102a0dfa892fc7251b7cf82612861bf9c` | Status pointers; fail-closed validation starts here |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M2A):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
@@ -116,8 +117,14 @@ Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/pr
 4. Remaining integration coverage: heterogeneous / adaptive-rank smoke **specification** before FM runs.  
 5. Research experiment matrix with Type A vs Type B capacity controls.
 
-**Correction checkpoint:** `a04af0494af5b78b773488045f7b6cfd52327ff8`  
-**Correction tests:** `python -m pytest tests/test_m2a_preflight.py -q` → **20 passed** (helper-test stack).
+**Prior correction:** `a04af0494af5b78b773488045f7b6cfd52327ff8` (profiles/device mapping).  
+**Fail-closed follow-up:** required clients/splits, UTC hourly traces via `api.trace_validation`, immutable revision rules (D24).
+
+**Tests (helper-test stack):**
+- `python -m pytest tests/test_m2a_preflight.py -q` → **32 passed**
+- `python -m pytest tests -q` → **109 passed**, 4 warnings (Click/typer deprecation; flexlora alias; pin_memory on CPU)
+
+**Remaining limitations:** no production `config/` or FM weights on this host; GPU readiness still unclaimed; local sha256 does not prove upstream commit binding; thesis source still missing; no substantial training authorised.
 
 **Not implemented by M2A:** substantial training, paid provisioning, thesis extension code, silent data substitution, or claiming GPU/host readiness from the helper-test CPU machine.
 
@@ -133,7 +140,8 @@ Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/pr
 | Heterogeneous / adaptive-rank deployment smoke | **Not demonstrated** (M2A specifies gate; helpers only so far) |
 | Historical reproduction / GPU paper stack | Incomplete |
 | Thesis virtual-time reproduction | Blocked (missing Max source) |
-| M2A preflight unit tests (manifest/device/profiles) | **20 passed** on helper-test stack |
+| M2A preflight unit tests (manifest/device/profiles) | **32 passed** on helper-test stack |
+| Full lightweight `tests/` suite | **109 passed** (4 warnings) on helper-test stack |
 | Rank–energy calibration runs | **Not started** (protocol only in M2A) |
 
 ---

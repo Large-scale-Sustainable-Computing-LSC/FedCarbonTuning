@@ -224,3 +224,11 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 | **Decision** | Require an explicit execution device (`cuda:N`). Map Torch logical devices to physical telemetry devices by UUID or verified `CUDA_VISIBLE_DEVICES` remapping. Evaluate VRAM (advisory) and finite nonnegative board power on that same device. Report MIG/shared/unknown mappings without claiming readiness. Advisory VRAM pass does not prove workload fit or kernel success. |
 | **Reason** | Board energy and memory must not be read from an unmapped or different GPU than the one executing the workload. |
 | **Evidence** | `map_torch_to_physical` + profile checks in `scripts/preflight_m2a.py`; unit tests for UUID mismatch and CVD mapping. |
+
+## D24 — Fail-closed manifest clients/traces/revisions (M2A correction)
+
+| Field | Content |
+|-------|---------|
+| **Decision** | Selected run/profile declares `expected_client_ids` and `required_splits`. Validate all required clients/splits; reject duplicates, empty split maps, and missing required splits. Calibration profiles require `training`+`eval` only (not `test` unless declared). Trace checks use timezone-aware UTC via `api.trace_validation.validate_carbon_dataframe`: complete hourly bins, duplicates, invalid timestamps, finite nonnegative intensities, supported units, required coverage bounds, region match, and optional forecast lookback — no imputation. Immutable revisions must be 40-char hex commit ids or verified `content_addressed_local_snapshot`; reject placeholders and mutable branch/tag names. Local hashes verify bytes only, not upstream commit binding. |
+| **Reason** | Prior M2A validation accepted incomplete datasets, stringy “any row in interval” coverage, and placeholder revisions. |
+| **Evidence** | `flowertune_flexlora/m2a_manifest.py`; `tests/test_m2a_preflight.py` (**32 passed**); full lightweight suite **109 passed**. |

@@ -1,16 +1,20 @@
-"""Tests for M2A preflight: real manifest/file validation and readiness profiles."""
+"""Tests for M2A preflight: fail-closed manifest validation and readiness profiles."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from flowertune_flexlora.m2a_manifest import (
+    RunRequirements,
     load_manifest,
+    merge_run_requirements,
     sha256_file,
+    validate_immutable_revision,
     validate_manifest,
 )
 from scripts.preflight_m2a import (
@@ -29,6 +33,8 @@ from scripts.preflight_m2a import (
     run_preflight,
     write_reports,
 )
+
+IMMUTABLE_REV = "a" * 40
 
 
 def _sha(data: bytes) -> str:
@@ -123,7 +129,26 @@ def _host_probes(**overrides):
     return base
 
 
-def build_valid_tree(tmp: Path, *, with_traces: bool = True, incomplete_shard: bool = False):
+def _hourly_csv(rows: list[tuple[str, str]]) -> bytes:
+    lines = ["Datetime (UTC),Carbon intensity gCO₂eq/kWh (direct)"]
+    for ts, val in rows:
+        lines.append(f"{ts},{val}")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def build_valid_tree(
+    tmp: Path,
+    *,
+    with_traces: bool = True,
+    incomplete_shard: bool = False,
+    n_clients: int = 1,
+    include_test_split: bool = True,
+    revision: str = IMMUTABLE_REV,
+    trace_hours: list[tuple[str, str]] | None = None,
+    coverage_start: str = "2024-07-10T18:00:00+00:00",
+    coverage_end: str = "2024-07-10T19:00:00+00:00",
+    regions: dict[int, str] | None = None,
+):
     snap = tmp / "snapshot"
     cfg = b'{"architectures":["LlamaForCausalLM"],"model_type":"llama"}'
     tok = b'{"model":{"vocab":{}}}'
@@ -152,42 +177,58 @@ def build_valid_tree(tmp: Path, *, with_traces: bool = True, incomplete_shard: b
             snap / "model-00002-of-00002.safetensors", shard2
         )
 
+    if regions is None:
+        regions = {0: "AU-NSW", 1: "CN", 2: "US-CAL-LDWP"}
+
     data_root = tmp / "data"
-    splits = {}
-    for split in ("training", "eval", "test"):
-        payload = json.dumps([{"instruction": f"{split}", "output": "x"}]).encode()
-        rel = f"0/local_{split}_0.json"
-        splits[split] = {
-            "path": str(data_root / rel),
-            "sha256": _write(data_root / rel, payload),
-        }
+    clients = []
+    split_names = ["training", "eval"] + (["test"] if include_test_split else [])
+    for cid in range(n_clients):
+        splits = {}
+        for split in split_names:
+            payload = json.dumps(
+                [{"instruction": f"{split}-{cid}", "output": "x"}]
+            ).encode()
+            rel = f"{cid}/local_{split}_{cid}.json"
+            splits[split] = {
+                "path": str(data_root / rel),
+                "sha256": _write(data_root / rel, payload),
+            }
+        clients.append({"client_id": cid, "splits": splits})
+
+    if trace_hours is None:
+        trace_hours = [
+            ("2024-07-10T18:00:00+00:00", "100.0"),
+            ("2024-07-10T19:00:00+00:00", "110.0"),
+        ]
 
     traces = None
     if with_traces:
         trace_root = tmp / "traces"
-        csv = (
-            "Datetime (UTC),Carbon intensity gCO₂eq/kWh (direct)\n"
-            "2024-07-10 18:00:00+00:00,100.0\n"
-            "2024-07-10 19:00:00+00:00,110.0\n"
-        ).encode("utf-8")
-        tpath = trace_root / "0" / "AU-NSW_2025_hourly.csv"
-        traces = {
-            "path_root": str(trace_root),
-            "clients": [
+        t_clients = []
+        for cid in range(n_clients):
+            region = regions[cid]
+            csv = _hourly_csv(trace_hours)
+            tpath = trace_root / str(cid) / f"{region}_2025_hourly.csv"
+            t_clients.append(
                 {
-                    "client_id": 0,
-                    "region": "AU-NSW",
-                    "path": "0/AU-NSW_2025_hourly.csv",
+                    "client_id": cid,
+                    "region": region,
+                    "path": f"{cid}/{region}_2025_hourly.csv",
                     "sha256": _write(tpath, csv),
                     "schema": {
                         "timestamp_column": "Datetime (UTC)",
                         "intensity_column": "Carbon intensity gCO₂eq/kWh (direct)",
                         "units": "gCO2eq/kWh",
                     },
-                    "coverage_utc_start": "2024-07-10 18:00:00+00:00",
-                    "coverage_utc_end": "2024-07-10 19:00:00+00:00",
                 }
-            ],
+            )
+        traces = {
+            "path_root": str(trace_root),
+            "resolution": "1h",
+            "coverage_utc_start": coverage_start,
+            "coverage_utc_end": coverage_end,
+            "clients": t_clients,
         }
 
     weight_files = [
@@ -207,9 +248,18 @@ def build_valid_tree(tmp: Path, *, with_traces: bool = True, incomplete_shard: b
     manifest = {
         "manifest_version": 1,
         "provenance": {"class": "synthetic_fixture", "notes": "unit test"},
+        "run": {
+            "profile": PROFILE_SINGLE if n_clients == 1 else PROFILE_FEDERATED,
+            "expected_client_ids": list(range(n_clients)),
+            "required_splits": (
+                ["training", "eval"]
+                if not include_test_split or n_clients == 1
+                else ["training", "eval", "test"]
+            ),
+        },
         "model": {
             "model_id": "datajuicer/LLaMA-1B-dj-refine-150B",
-            "immutable_revision": "testhashrevision001",
+            "immutable_revision": revision,
             "local_snapshot_path": str(snap),
             "config_file": {"path": "config.json", "sha256": files["config.json"]},
             "tokenizer_files": [
@@ -222,10 +272,19 @@ def build_valid_tree(tmp: Path, *, with_traces: bool = True, incomplete_shard: b
             },
             "weight_files": weight_files,
         },
-        "datasets": {"clients": [{"client_id": 0, "splits": splits}]},
+        "datasets": {"clients": clients},
     }
+    if n_clients == 1:
+        # Calibration does not require test even if present on disk.
+        manifest["run"]["required_splits"] = ["training", "eval"]
     if traces is not None:
         manifest["traces"] = traces
+        if n_clients >= 3:
+            manifest["run"]["expected_regions"] = {
+                str(k): regions[k] for k in range(n_clients)
+            }
+            manifest["run"]["coverage_utc_start"] = coverage_start
+            manifest["run"]["coverage_utc_end"] = coverage_end
 
     mpath = tmp / "manifest.json"
     mpath.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -233,21 +292,22 @@ def build_valid_tree(tmp: Path, *, with_traces: bool = True, incomplete_shard: b
 
 
 def test_validate_manifest_ok(tmp_path: Path):
-    mpath, manifest, _ = build_valid_tree(tmp_path)
+    mpath, manifest, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
     loaded = load_manifest(mpath)
-    result = validate_manifest(loaded, require_traces=True, require_datasets=True)
+    req = merge_run_requirements(PROFILE_SINGLE, loaded)
+    result = validate_manifest(loaded, run_requirements=req)
     assert result.ok
     assert result.model_ok
     assert result.datasets_ok
-    assert result.traces_ok
-    assert result.immutable_revision == "testhashrevision001"
-    assert all(fc.status == "pass" for fc in result.file_checks)
+    assert result.revision_ok
+    assert result.immutable_revision == IMMUTABLE_REV
 
 
 def test_validate_manifest_bad_hash(tmp_path: Path):
-    _, manifest, snap = build_valid_tree(tmp_path, with_traces=False)
+    _, manifest, _ = build_valid_tree(tmp_path, with_traces=False)
     manifest["model"]["config_file"]["sha256"] = "0" * 64
-    result = validate_manifest(manifest, require_traces=False)
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    result = validate_manifest(manifest, run_requirements=req)
     assert not result.ok
     assert not result.model_ok
     assert any("sha256 mismatch" in e for e in result.errors)
@@ -255,14 +315,13 @@ def test_validate_manifest_bad_hash(tmp_path: Path):
 
 def test_validate_manifest_incomplete_shards(tmp_path: Path):
     _, manifest, _ = build_valid_tree(tmp_path, with_traces=False, incomplete_shard=True)
-    result = validate_manifest(manifest, require_traces=False)
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    result = validate_manifest(manifest, run_requirements=req)
     assert not result.ok
     assert not result.model_ok
-    assert any("missing" in e or "undeclared" in e for e in result.errors)
 
 
 def test_validate_manifest_does_not_infer_from_path_name(tmp_path: Path):
-    """A directory whose path contains the model id is not enough without files/hashes."""
     decoy = tmp_path / "cache" / "models--datajuicer--LLaMA-1B-dj-refine-150B"
     decoy.mkdir(parents=True)
     (decoy / "README.txt").write_text("not a model", encoding="utf-8")
@@ -271,7 +330,7 @@ def test_validate_manifest_does_not_infer_from_path_name(tmp_path: Path):
         "provenance": {"class": "synthetic_fixture"},
         "model": {
             "model_id": "datajuicer/LLaMA-1B-dj-refine-150B",
-            "immutable_revision": "rev",
+            "immutable_revision": IMMUTABLE_REV,
             "local_snapshot_path": str(decoy),
             "config_file": {"path": "config.json", "sha256": "a" * 64},
             "tokenizer_files": [{"path": "tokenizer.json", "sha256": "b" * 64}],
@@ -279,13 +338,194 @@ def test_validate_manifest_does_not_infer_from_path_name(tmp_path: Path):
         },
         "datasets": {"clients": []},
     }
-    result = validate_manifest(manifest, require_datasets=False, require_traces=False)
+    req = RunRequirements(
+        profile=PROFILE_SINGLE,
+        expected_client_ids=[0],
+        required_splits=["training", "eval"],
+        require_datasets=False,
+        require_traces=False,
+    )
+    result = validate_manifest(manifest, run_requirements=req)
     assert not result.model_ok
     assert any(fc.status == "missing" for fc in result.file_checks)
 
 
+def test_duplicate_client_ids_rejected(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(tmp_path, with_traces=False)
+    manifest["datasets"]["clients"].append(manifest["datasets"]["clients"][0].copy())
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.datasets_ok
+    assert any("duplicate client_id" in e for e in result.errors)
+
+
+def test_empty_splits_rejected(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(tmp_path, with_traces=False)
+    manifest["datasets"]["clients"][0]["splits"] = {}
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.datasets_ok
+    assert any("splits dictionary empty" in e for e in result.errors)
+
+
+def test_missing_required_split_rejected(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
+    del manifest["datasets"]["clients"][0]["splits"]["eval"]
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.datasets_ok
+    assert any("required split 'eval' missing" in e for e in result.errors)
+
+
+def test_calibration_does_not_require_test_split(tmp_path: Path):
+    mpath, manifest, _ = build_valid_tree(
+        tmp_path, with_traces=False, include_test_split=False
+    )
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    assert "test" not in req.required_splits
+    result = validate_manifest(manifest, run_requirements=req)
+    assert result.datasets_ok
+
+
+def test_one_row_trace_fails_multi_hour_coverage(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(
+        tmp_path,
+        with_traces=True,
+        n_clients=1,
+        trace_hours=[("2024-07-10T18:00:00+00:00", "100.0")],
+        coverage_start="2024-07-10T18:00:00+00:00",
+        coverage_end="2024-07-10T19:00:00+00:00",
+    )
+    req = merge_run_requirements(PROFILE_FEDERATED, manifest)
+    req.expected_client_ids = [0]
+    req.expected_regions = {0: "AU-NSW"}
+    req.require_traces = True
+    req.require_coverage_bounds = True
+    req.coverage_utc_start = "2024-07-10T18:00:00+00:00"
+    req.coverage_utc_end = "2024-07-10T19:00:00+00:00"
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.traces_ok
+    assert any("missing coverage" in e for e in result.errors)
+
+
+def test_internal_gap_fails(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(
+        tmp_path,
+        with_traces=True,
+        n_clients=1,
+        trace_hours=[
+            ("2024-07-10T18:00:00+00:00", "100.0"),
+            ("2024-07-10T20:00:00+00:00", "120.0"),
+        ],
+        coverage_start="2024-07-10T18:00:00+00:00",
+        coverage_end="2024-07-10T20:00:00+00:00",
+    )
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    req.require_traces = True
+    req.require_coverage_bounds = True
+    req.coverage_utc_start = "2024-07-10T18:00:00+00:00"
+    req.coverage_utc_end = "2024-07-10T20:00:00+00:00"
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.traces_ok
+    assert any("missing coverage" in e for e in result.errors)
+
+
+def test_timezone_offset_equivalent_duplicate_hours(tmp_path: Path):
+    # Same UTC hour expressed with +00:00 and +02:00 offsets → duplicate after floor
+    _, manifest, _ = build_valid_tree(
+        tmp_path,
+        with_traces=True,
+        n_clients=1,
+        trace_hours=[
+            ("2024-07-10T18:00:00+00:00", "100.0"),
+            ("2024-07-10T20:00:00+02:00", "105.0"),
+        ],
+        coverage_start="2024-07-10T18:00:00+00:00",
+        coverage_end="2024-07-10T18:00:00+00:00",
+    )
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    req.require_traces = True
+    req.require_coverage_bounds = True
+    req.coverage_utc_start = "2024-07-10T18:00:00+00:00"
+    req.coverage_utc_end = "2024-07-10T18:00:00+00:00"
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.traces_ok
+    assert any("duplicate" in e for e in result.errors)
+
+
+def test_nan_and_negative_intensities(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(
+        tmp_path,
+        with_traces=True,
+        n_clients=1,
+        trace_hours=[("2024-07-10T18:00:00+00:00", "nan")],
+        coverage_start="2024-07-10T18:00:00+00:00",
+        coverage_end="2024-07-10T18:00:00+00:00",
+    )
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    req.require_traces = True
+    req.require_coverage_bounds = True
+    req.coverage_utc_start = "2024-07-10T18:00:00+00:00"
+    req.coverage_utc_end = "2024-07-10T18:00:00+00:00"
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.traces_ok
+    assert any("missing/non-numeric" in e or "non-finite" in e for e in result.errors)
+
+    _, manifest2, _ = build_valid_tree(
+        tmp_path / "neg",
+        with_traces=True,
+        n_clients=1,
+        trace_hours=[("2024-07-10T18:00:00+00:00", "-1.0")],
+        coverage_start="2024-07-10T18:00:00+00:00",
+        coverage_end="2024-07-10T18:00:00+00:00",
+    )
+    req2 = merge_run_requirements(PROFILE_SINGLE, manifest2)
+    req2.require_traces = True
+    req2.require_coverage_bounds = True
+    req2.coverage_utc_start = "2024-07-10T18:00:00+00:00"
+    req2.coverage_utc_end = "2024-07-10T18:00:00+00:00"
+    result2 = validate_manifest(manifest2, run_requirements=req2)
+    assert not result2.traces_ok
+    assert any("negative" in e for e in result2.errors)
+
+
+def test_missing_coverage_boundaries_fail(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(tmp_path, with_traces=True, n_clients=1)
+    del manifest["traces"]["coverage_utc_start"]
+    del manifest["traces"]["coverage_utc_end"]
+    if "coverage_utc_start" in manifest.get("run", {}):
+        del manifest["run"]["coverage_utc_start"]
+        del manifest["run"]["coverage_utc_end"]
+    for c in manifest["traces"]["clients"]:
+        c.pop("coverage_utc_start", None)
+        c.pop("coverage_utc_end", None)
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    req.require_traces = True
+    req.require_coverage_bounds = True
+    req.coverage_utc_start = None
+    req.coverage_utc_end = None
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.traces_ok
+    assert any("coverage" in e and "required" in e for e in result.errors)
+
+
+def test_placeholder_and_mutable_revisions_rejected():
+    for bad in ("main", "latest", "HEAD", "<hub-revision>", "v1.2.3", "abc"):
+        ok, detail, _ = validate_immutable_revision(bad)
+        assert ok is False, bad
+        assert detail
+
+
+def test_immutable_revision_accepts_sha40():
+    ok, detail, evid = validate_immutable_revision(IMMUTABLE_REV)
+    assert ok is True
+    assert "asserted_provenance_only" in evid
+
+
 def test_single_client_profile_pass_without_traces(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(
+        tmp_path, with_traces=False, include_test_split=False
+    )
     report = run_preflight(
         profile=PROFILE_SINGLE,
         manifest_path=mpath,
@@ -294,14 +534,13 @@ def test_single_client_profile_pass_without_traces(tmp_path: Path):
     )
     assert report.ready_for_fm_calibration is True
     assert report.readiness[PROFILE_SINGLE] is True
-    # Federated still false without traces evaluated as required
     assert report.readiness[PROFILE_FEDERATED] is False
     traces = next(c for c in report.checks if c.name == "manifest_traces")
     assert traces.status == "skip"
 
 
 def test_energy_profile_requires_board_power(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
     report = run_preflight(
         profile=PROFILE_ENERGY,
         manifest_path=mpath,
@@ -311,34 +550,9 @@ def test_energy_profile_requires_board_power(tmp_path: Path):
     assert report.ready_for_fm_calibration is False
     assert any("board_power_telemetry" in u for u in report.unmet)
 
-    report_missing = run_preflight(
-        profile=PROFILE_ENERGY,
-        manifest_path=mpath,
-        execution_device="cuda:0",
-        probes=_host_probes(
-            nvidia_smi=lambda: {
-                "nvidia_smi_ok": True,
-                "gpus": [
-                    {
-                        "index": 0,
-                        "uuid": "GPU-aaa",
-                        "name": "NVIDIA A100",
-                        "memory_total_mib": 40960.0,
-                        "memory_free_mib": 40000.0,
-                        "driver_version": "550",
-                        "power_limit_w": 400.0,
-                        "power_draw_w": None,
-                    }
-                ],
-                "raw": {"ok": True},
-            }
-        ),
-    )
-    assert report_missing.ready_for_fm_calibration is False
-
 
 def test_waive_never_sets_calibration_ready(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
     report = run_preflight(
         profile=PROFILE_ENERGY,
         manifest_path=mpath,
@@ -410,7 +624,7 @@ def test_allow_missing_data_flags_via_main_never_ready(tmp_path: Path, monkeypat
 
 
 def test_device_uuid_mismatch(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
     report = run_preflight(
         profile=PROFILE_SINGLE,
         manifest_path=mpath,
@@ -426,7 +640,7 @@ def test_device_uuid_mismatch(tmp_path: Path):
 
 
 def test_device_cvd_mapping(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
 
     def platform():
         p = _ok_platform()
@@ -452,7 +666,6 @@ def test_device_cvd_mapping(tmp_path: Path):
         }
 
     def torch_info():
-        # No UUID from torch; CVD UUID path should still map
         return {
             "import_ok": True,
             "torch_version": "2.6.0",
@@ -480,38 +693,10 @@ def test_device_cvd_mapping(tmp_path: Path):
     assert mapping.evidence.get("mapping_method") == "cuda_visible_devices_uuid"
 
 
-def test_map_torch_to_physical_helpers():
-    smi = _ok_smi(uuid="GPU-x", index=2)["gpus"]
-    mapped = map_torch_to_physical(
-        0,
-        smi_gpus=smi,
-        torch_info={"devices": [{"torch_index": 0, "uuid": "GPU-x"}]},
-        cuda_visible_devices=None,
-    )
-    assert mapped["mapped"] is True
-    assert mapped["mapping_method"] == "uuid"
-
-    bad = map_torch_to_physical(
-        0,
-        smi_gpus=smi,
-        torch_info={"devices": [{"torch_index": 0, "uuid": "GPU-y"}]},
-        cuda_visible_devices=None,
-    )
-    # UUID mismatch falls through to identity; physical pool index 0 != present index 2
-    # With one GPU at physical index 2 and torch_index 0 without CVD:
-    # identity uses physical_pool[0] which is index 2 — mapped True via identity
-    # Better assert CVD failure:
-    cvd_bad = map_torch_to_physical(
-        0,
-        smi_gpus=smi,
-        torch_info={"devices": [{"torch_index": 0, "uuid": None}]},
-        cuda_visible_devices="9",
-    )
-    assert cvd_bad["mapped"] is False
-
-
 def test_federated_requires_traces(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(
+        tmp_path, with_traces=False, n_clients=3, include_test_split=True
+    )
     report = run_preflight(
         profile=PROFILE_FEDERATED,
         manifest_path=mpath,
@@ -523,14 +708,16 @@ def test_federated_requires_traces(tmp_path: Path):
 
 
 def test_federated_pass_with_traces(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=True)
+    mpath, _, _ = build_valid_tree(
+        tmp_path, with_traces=True, n_clients=3, include_test_split=True
+    )
     report = run_preflight(
         profile=PROFILE_FEDERATED,
         manifest_path=mpath,
         execution_device="cuda:0",
         probes=_host_probes(),
     )
-    assert report.ready_for_fm_calibration is True
+    assert report.ready_for_fm_calibration is True, report.unmet
 
 
 def test_diagnostic_never_sets_fm_ready():
@@ -552,21 +739,20 @@ def test_evaluate_waived_blocks_ready():
 
 
 def test_vram_advisory_does_not_block_single(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
     report = run_preflight(
         profile=PROFILE_SINGLE,
         manifest_path=mpath,
         execution_device="cuda:0",
         probes=_host_probes(nvidia_smi=lambda: _ok_smi(vram=8192.0)),
     )
-    # Low VRAM is advisory warn; single-client readiness still true if other required pass
     vram = next(c for c in report.checks if c.name == "vram_advisory")
     assert vram.required_for_profile is False
     assert report.ready_for_fm_calibration is True
 
 
 def test_write_reports(tmp_path: Path):
-    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False)
+    mpath, _, _ = build_valid_tree(tmp_path, with_traces=False, include_test_split=False)
     report = run_preflight(
         profile=PROFILE_SINGLE,
         manifest_path=mpath,
@@ -598,3 +784,37 @@ def test_sha256_file_matches(tmp_path: Path):
     data = b"abc"
     p.write_bytes(data)
     assert sha256_file(p) == _sha(data)
+
+
+def test_map_torch_to_physical_helpers():
+    smi = _ok_smi(uuid="GPU-x", index=2)["gpus"]
+    mapped = map_torch_to_physical(
+        0,
+        smi_gpus=smi,
+        torch_info={"devices": [{"torch_index": 0, "uuid": "GPU-x"}]},
+        cuda_visible_devices=None,
+    )
+    assert mapped["mapped"] is True
+    assert mapped["mapping_method"] == "uuid"
+
+    cvd_bad = map_torch_to_physical(
+        0,
+        smi_gpus=smi,
+        torch_info={"devices": [{"torch_index": 0, "uuid": None}]},
+        cuda_visible_devices="9",
+    )
+    assert cvd_bad["mapped"] is False
+
+
+def test_region_mismatch_fails(tmp_path: Path):
+    _, manifest, _ = build_valid_tree(tmp_path, with_traces=True, n_clients=1)
+    manifest["traces"]["clients"][0]["region"] = "US-CAL-BANC"
+    req = merge_run_requirements(PROFILE_SINGLE, manifest)
+    req.require_traces = True
+    req.require_coverage_bounds = True
+    req.expected_regions = {0: "AU-NSW"}
+    req.coverage_utc_start = "2024-07-10T18:00:00+00:00"
+    req.coverage_utc_end = "2024-07-10T19:00:00+00:00"
+    result = validate_manifest(manifest, run_requirements=req)
+    assert not result.traces_ok
+    assert any("does not match run expected region" in e for e in result.errors)

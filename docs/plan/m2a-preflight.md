@@ -45,12 +45,10 @@ Manifest template: [`m2a-manifest.example.json`](m2a-manifest.example.json). Val
 
 The manifest must be supplied explicitly (`--manifest`). Preflight verifies:
 
-- Model id + immutable revision + local snapshot directory  
-- Config file hash  
-- Tokenizer asset hashes  
-- Weight files, including **all shards referenced by a weight index**  
-- Dataset split paths/hashes  
-- Trace schema/coverage/hashes when the profile requires traces  
+- Model id + **immutable** revision (40-char hex) or content-addressed local snapshot digest  
+- Config / tokenizer / weight shards (including index-referenced shards) via sha256  
+- Required clients/splits for the selected profile (calibration: train+eval; not test unless declared)  
+- Trace UTC hourly coverage completeness, intensities, units, and region match when required  
 
 Preflight does **not** infer readiness from a model-id substring in a cache path and does **not** download missing files.
 
