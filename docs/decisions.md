@@ -215,7 +215,7 @@ Distinguish: **original behaviour**, **historical reproduction assumptions**, an
 |-------|---------|
 | **Decision** | Separate readiness into `diagnostic`, `single_client_fixed_work_calibration`, `measured_gpu_energy`, and `federated_carbon_policy`. Report unmet and waived checks explicitly. Allow-missing/waive flags **never** set `ready_for_fm_calibration=True` when required evidence is missing. Single-client calibration/energy profiles do **not** require regional carbon traces unless accounting uses CI; federated carbon-policy profile does. |
 | **Reason** | First M2A preflight conflated diagnostics with calibration readiness and hard-coded `immutable_revision_recorded=False` / path heuristics. |
-| **Evidence** | `scripts/preflight_m2a.py`; `tests/test_m2a_preflight.py` (**20 passed** on helper-test stack). |
+| **Evidence** | Correction `a04af0494af5b78b773488045f7b6cfd52327ff8`; `scripts/preflight_m2a.py`; `tests/test_m2a_preflight.py` (**20 passed** on helper-test stack). |
 
 ## D23 — Device-consistent telemetry (M2A correction)
 

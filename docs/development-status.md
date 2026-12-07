@@ -70,6 +70,7 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | M1C reviewed tip (M2A start) | `837e60039679f7e8218074e2bf8e5d6885b1ac9d` | Status/evidence SHA record; **accepted for CPU infra scope only** |
 | M2A readiness checkpoint | `ed217fecd77181946a0294fad2e6379f48d3ed76` | Protocol, manifest, preflight, matrix |
 | M2A readiness SHA record | `a7a902268c7033267894df4d16a8d01d9b3be6af` | Status/plan SHA pointers; **correction starts here** |
+| M2A correction checkpoint | `a04af0494af5b78b773488045f7b6cfd52327ff8` | Real manifest validation, profiles, device mapping (**pending review**) |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
 
 **Outstanding (separate from M2A):** M1A trailer cleanup on `16984fd` via authorised force-with-lease only.
@@ -115,6 +116,7 @@ Contributor-facing readiness deliverables (see `docs/plan/m2a-*.md`, `scripts/pr
 4. Remaining integration coverage: heterogeneous / adaptive-rank smoke **specification** before FM runs.  
 5. Research experiment matrix with Type A vs Type B capacity controls.
 
+**Correction checkpoint:** `a04af0494af5b78b773488045f7b6cfd52327ff8`  
 **Correction tests:** `python -m pytest tests/test_m2a_preflight.py -q` → **20 passed** (helper-test stack).
 
 **Not implemented by M2A:** substantial training, paid provisioning, thesis extension code, silent data substitution, or claiming GPU/host readiness from the helper-test CPU machine.
