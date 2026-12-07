@@ -28,21 +28,59 @@ class AggregationError(ValueError):
 
 
 def weighted_average(metrics: List[Tuple[int, Dict]]) -> Dict:
-    """Aggregate metrics weighted by number of examples."""
+    """Aggregate numeric metrics using relevant evaluation sample counts.
+
+    Missing metric keys are skipped (not treated as zero). When a client
+    reports ``eval_num_examples`` / ``val_num_examples``, that count is used
+    for evaluation metrics instead of the training ``num_examples`` tuple slot.
+    Averaged local scores are **not** labelled as global-adapter performance.
+    """
+    from flowertune_flexlora.evaluation import weighted_metric_average
+
     if not metrics:
         return {}
 
-    total_examples = sum(num_examples for num_examples, _ in metrics)
-    if total_examples <= 0:
-        raise AggregationError("weighted_average requires positive total examples")
+    remapped: List[Tuple[int, Dict]] = []
+    for num_examples, client_metrics in metrics:
+        m = dict(client_metrics)
+        eval_count = m.get(
+            "eval_num_examples",
+            m.get("val_num_examples", m.get("test_num_examples", num_examples)),
+        )
+        m.setdefault("eval_num_examples", int(eval_count))
+        remapped.append((int(num_examples), m))
 
-    aggregated = {}
-    core_metrics = ["train_loss", "eval_loss", "eval_rougeL"]
-    for metric in core_metrics:
-        if any(metric in m for _, m in metrics):
-            values = [num_examples * m.get(metric, 0.0) for num_examples, m in metrics]
-            aggregated[metric] = sum(values) / total_examples
+    eval_keys = [
+        "eval_loss",
+        "eval_rougeL",  # legacy alias; may be absent on generation-only clients
+        "generation_rougeL",
+        "teacher_forced_argmax_rougeL",
+        "val_generation_rougeL",
+        "local_pre_aggregation_val_generation_rougeL",
+    ]
+    aggregated = weighted_metric_average(
+        remapped,
+        metric_keys=eval_keys,
+        example_count_key="eval_num_examples",
+    )
 
+    train_entries: List[Tuple[int, Dict]] = []
+    for num_examples, client_metrics in metrics:
+        if "train_loss" not in client_metrics:
+            continue
+        train_n = int(client_metrics.get("train_num_examples", num_examples))
+        if train_n <= 0:
+            continue
+        train_entries.append((train_n, {"train_loss": float(client_metrics["train_loss"])}))
+    if train_entries:
+        total = sum(n for n, _ in train_entries)
+        aggregated["train_loss"] = sum(n * m["train_loss"] for n, m in train_entries) / total
+
+    if aggregated:
+        aggregated["metrics_scope"] = "local_pre_aggregation_average"
+        aggregated["metrics_scope_note"] = (
+            "Averaged local client metrics; not global aggregated-adapter evaluation"
+        )
     return aggregated
 
 

@@ -57,8 +57,8 @@ If a citable published manuscript is later attached to the repo, re-verify this 
 | Multi-seed averaged runs | No seed harness | **Unsupported** in tooling |
 | A100 / Ubuntu / PyTorch 2.6 / Python 3.10 stack | Not validated here | **Unverified** |
 | Power \(P = 100\) W | `ENERGY_PROFILE_WATTS` | **Supported** |
-| ROUGE-L on generated text | `np.argmax` over trainer logits | **Unsupported / Defect** vs generation-based evaluation |
-| Global aggregated model evaluation | `fraction_evaluate = 0.0`; no server generate path | **Unsupported** |
+| ROUGE-L on generated text | M1B adds prompt-only `generation_rougeL`; recovered teacher-forced path renamed | **Partial** (helpers + unit tests; not paper-run validated) |
+| Global aggregated model evaluation | `evaluate_global_adapter` path added; live server still needs held-out assets | **Partial** (API present; production wiring/assets incomplete) |
 
 ---
 
@@ -92,9 +92,9 @@ If a citable published manuscript is later attached to the repo, re-verify this 
 
 | Finding | Class |
 |---------|-------|
-| Argmax teacher-forced ROUGE path | **Defect** vs generation-based evaluation |
-| Federated evaluate fraction 0 | Global eval **Unsupported** |
-| Opaque label token constant `1829` | **Risk** |
+| Argmax teacher-forced ROUGE path | Historical path retained as `teacher_forced_argmax_rougeL`; generation path added in M1B (**Partial**) |
+| Federated evaluate fraction 0 | Default still 0; explicit `evaluate_global_adapter` helper added (**Partial**) |
+| Opaque label token constant `1829` | Replaced with explicit pad/0 in teacher-forced helper (**Mitigated** in M1B code path) |
 
 ### 5. Fixed-power emissions and boundaries
 

@@ -5,8 +5,6 @@ from typing import Dict, Tuple, List, Any, Optional
 
 import torch
 import transformers
-import evaluate
-import numpy as np
 import json
 from transformers import DataCollatorForSeq2Seq
 
@@ -32,6 +30,16 @@ from flowertune_flexlora.models import (
 from flowertune_flexlora.client_identity import resolve_client_id
 from flowertune_flexlora.time_clock import build_clock_from_config
 from flowertune_flexlora.reproducibility import dataset_shuffle_seed, resolve_seed, seed_all
+from flowertune_flexlora.evaluation import (
+    GENERATION_ROUGE_KEY,
+    METRIC_SCOPE_LOCAL_PRE_AGG,
+    TEACHER_FORCED_ROUGE_KEY,
+    GenerationEvalConfig,
+    compute_teacher_forced_argmax_rouge,
+    evaluate_generation_rouge,
+    examples_from_instruction_records,
+)
+from flowertune_flexlora.adapter_transfer import AdapterTransferError
 from utils.prompter import Prompter
 from api.api_client_integration import (
     ConfigAPIClient,
@@ -73,6 +81,7 @@ class LoRAClient(NumPyClient):
         self.clock = clock
         self.seed = seed
         self.assumed_power_w = assumed_power_w
+        self.current_rank_config = None
 
         # Initialize API client
         self._initialize_api_client()
@@ -195,32 +204,105 @@ class LoRAClient(NumPyClient):
             return False, None, None
     
     def _adapt_model_ranks(self, new_rank_type: str, new_rank_config: Dict[str, int]) -> bool:
-        """Adapt model LoRA ranks to new configuration."""
-        try:
-            print(f"Client: Client {self.client_id}: Adapting model ranks to {new_rank_type}")
+        """Adapt model LoRA ranks to new configuration.
 
-            modify_lora_layers(
+        On failure, raises so the federated round fails rather than reporting a
+        rank that was not actually applied. PEFT ``update_layer`` replaces
+        adapter weights; truncation does not preserve the full update.
+        """
+        print(f"Client: Client {self.client_id}: Adapting model ranks to {new_rank_type}")
+        try:
+            report = modify_lora_layers(
                 self.model,
                 new_rank_config,
                 lora_alpha=self.model_cfg.lora.peft_lora_alpha,
-                lora_dropout=self.model_cfg.lora.lora_dropout
+                lora_dropout=self.model_cfg.lora.lora_dropout,
             )
+        except AdapterTransferError as exc:
+            print(f"Client: Client {self.client_id}: Model rank adaptation failed: {exc}")
+            raise RuntimeError(
+                f"Client {self.client_id}: rank adaptation to {new_rank_type} failed; "
+                "failing the round rather than reporting an unapplied rank"
+            ) from exc
 
-            # Update current state
-            self.current_rank_config = new_rank_config
-            
-            print(f"Client: Client {self.client_id}: Model rank adaptation completed")
-            return True
-        
-        except Exception as e:
-            print(f"Client: Client {self.client_id}: Model rank adaptation failed: {e}")
-            return False
+        self.current_rank_config = new_rank_config
+        print(
+            f"Client: Client {self.client_id}: Model rank adaptation completed "
+            f"(weights_replaced={report.get('weights_replaced')})"
+        )
+        return True
+
+    def _generation_config(self) -> GenerationEvalConfig:
+        gen_cfg = self.train_cfg.get("generation", {}) or {}
+        return GenerationEvalConfig(
+            max_new_tokens=int(gen_cfg.get("max_new_tokens", 64)),
+            do_sample=bool(gen_cfg.get("do_sample", False)),
+            temperature=float(gen_cfg.get("temperature", 1.0)),
+            top_p=float(gen_cfg.get("top_p", 1.0)),
+            top_k=int(gen_cfg.get("top_k", 0)),
+            num_beams=int(gen_cfg.get("num_beams", 1)),
+            repetition_penalty=float(gen_cfg.get("repetition_penalty", 1.0)),
+            seed=int(gen_cfg["seed"]) if gen_cfg.get("seed") is not None else self.seed,
+        )
+
+    def _records_from_dataset(self, dataset) -> List[Dict[str, Any]]:
+        required = ("instruction", "output")
+        cols = set(getattr(dataset, "column_names", []) or [])
+        if not all(c in cols for c in required):
+            raise RuntimeError(
+                f"Client {self.client_id}: dataset lacks instruction/output columns "
+                "required for prompt-only generation evaluation"
+            )
+        records = []
+        for row in dataset:
+            records.append(
+                {
+                    "instruction": row["instruction"],
+                    "input": row.get("input", ""),
+                    "output": row["output"],
+                }
+            )
+        return records
+
+    def _run_generation_eval(self, dataset, *, split: str) -> Dict[str, Any]:
+        examples = examples_from_instruction_records(
+            self._records_from_dataset(dataset),
+            prompter=self.prompter,
+        )
+        report = evaluate_generation_rouge(
+            self.model,
+            self.tokenizer,
+            examples,
+            self._generation_config(),
+            scope=METRIC_SCOPE_LOCAL_PRE_AGG,
+            split=split,
+            adapter_rank_config=dict(self.current_rank_config)
+            if getattr(self, "current_rank_config", None)
+            else None,
+            device=self.device,
+        )
+        return report.as_metrics_dict()
+    
+    def compute_metrics(self, pred):
+        """Historical teacher-forced argmax ROUGE (explicitly named).
+
+        This is **not** generation-based evaluation. Prefer
+        ``_run_generation_eval`` for protocol-aligned scores.
+        """
+        score = compute_teacher_forced_argmax_rouge(
+            self.tokenizer,
+            pred.predictions,
+            pred.label_ids,
+            replacement_token_id=getattr(self.tokenizer, "pad_token_id", 0) or 0,
+        )
+        return {TEACHER_FORCED_ROUGE_KEY: round(score, 4)}
     
     def _create_model_with_server_config(self, server_lora_config: Optional[Dict[str, int]]) -> None:
         """Create model using server-provided LoRA configuration."""
         print(f"Client: Client {self.client_id}: Creating model with server configuration")
         
         self.model = get_local_model(self.model_cfg, self.client_id, server_lora_config)
+        self.current_rank_config = server_lora_config
         self.model.to(self.device)
         self._cleanup_memory()
     
@@ -247,40 +329,8 @@ class LoRAClient(NumPyClient):
         except (json.JSONDecodeError, KeyError):
             return "Unknown"
     
-    def compute_metrics(self, pred):
-        """Compute ROUGE metrics for evaluation."""
-        labels_ids = pred.label_ids
-        labels_ids[labels_ids == -100] = 1829  # Original code's value
-
-        # Get predicted ids
-        pred_ids = np.argmax(pred.predictions, axis=-1)
-
-        del pred
-        torch.cuda.empty_cache()
-
-        # Decode predictions and labels
-        pred_str = self.tokenizer.batch_decode(pred_ids, skip_special_tokens=True)
-        label_str = self.tokenizer.batch_decode(labels_ids, skip_special_tokens=True)
-
-        # Load and compute ROUGE
-        try:
-            rouge = evaluate.load('./evaluate/metrics/rouge/rouge.py')
-        except (FileNotFoundError, ImportError):
-            rouge = evaluate.load('rouge')
-            
-        rouge_output = rouge.compute(
-            predictions=pred_str, 
-            references=label_str, 
-            use_aggregator=True,
-            rouge_types=['rougeL']
-        )
-        
-        return {
-            'rougeL': round(rouge_output["rougeL"], 4)
-        }
-    
     def fit(self, parameters: NDArrays, config: Dict[str, Scalar]) -> Tuple[NDArrays, int, Dict]:
-        """Train model on local dataset."""
+        """Train model on local dataset; validate on the validation split only."""
         print(f"Client: Client {self.client_id}: fitting for round {config.get('current_round', 'unknown')}")
 
         # Carbon-aware mode: check for carbon-aware rank updates
@@ -288,6 +338,7 @@ class LoRAClient(NumPyClient):
         if self.carbon_aware_enabled:
             should_update, new_rank_type, new_rank_config = self._check_carbon_aware_updates()
             if should_update:
+                # Raises on failure — do not continue with an unapplied rank.
                 rank_updated = self._adapt_model_ranks(new_rank_type, new_rank_config)
 
         # Update round counter
@@ -307,13 +358,19 @@ class LoRAClient(NumPyClient):
                 
                 self._create_model_with_server_config(server_lora_config)
         
-        # Set global parameters
+        # Set global parameters (heterogeneous ranks may truncate/pad explicitly)
         if len(parameters) > 0:
-            set_parameters(self.model, parameters)
+            transfer_report = set_parameters(self.model, parameters)
+            if not transfer_report.get("preserves_full_update", True):
+                print(
+                    f"Client: Client {self.client_id}: parameter transfer truncated "
+                    f"{len(transfer_report.get('truncated_keys', []))} tensor(s); "
+                    "full LoRA update is not preserved"
+                )
             self._cleanup_memory()
 
         # Start carbon tracking before intensive computation
-        # Boundary: includes train + local eval; excludes server/communication/idle.
+        # Boundary: includes train + local val eval; excludes server/communication/idle.
         if self.carbon_tracker:
             self.carbon_tracker.start_tracking()
 
@@ -347,7 +404,7 @@ class LoRAClient(NumPyClient):
                 dataloader_drop_last=False,
             )
 
-            # Create trainer
+            # Trainer uses validation data for loss; generation ROUGE is separate.
             trainer = transformers.Trainer(
                 model=self.model,
                 args=training_args,
@@ -362,34 +419,56 @@ class LoRAClient(NumPyClient):
                 compute_metrics=self.compute_metrics,
             )
 
-            # Train and local evaluate
             print(f"Client: Client {self.client_id}: Starting training")
             train_results = trainer.train()
             print(f"Client: Client {self.client_id}: Training completed")
 
+            # Validation-only local metrics for early stopping / checkpoint selection.
             local_eval_results = trainer.evaluate()
-            print(f"Client: Client {self.client_id}: Evaluating completed")
+            print(f"Client: Client {self.client_id}: Validation loss/teacher-forced eval completed")
+
+            generation_metrics = self._run_generation_eval(self.eval_dataset, split="validation")
+            print(f"Client: Client {self.client_id}: Validation generation eval completed")
 
             if self.carbon_tracker:
                 emissions = self.carbon_tracker.stop_tracking(success=True)
                 emissions_result = self.carbon_tracker.last_result
 
-            # Clean up trainer
             del trainer
             self.model.zero_grad()
             self._cleanup_memory()
 
-            # Prepare metrics
+            val_n = len(self.eval_dataset)
             metrics = {
                 "train_loss": float(train_results.metrics.get("train_loss", 0.0)),
                 "eval_loss": float(local_eval_results.get("eval_loss", 0.0)),
-                "eval_rougeL": float(local_eval_results.get("eval_rougeL", 0.0)),
                 "client_id": int(self.client_id),
+                "train_num_examples": int(len(self.train_dataset)),
+                "val_num_examples": int(val_n),
+                "eval_num_examples": int(val_n),
+                "eval_scope": METRIC_SCOPE_LOCAL_PRE_AGG,
+                "eval_split": "validation",
             }
+            # Keep teacher-forced metric under its explicit name only.
+            if TEACHER_FORCED_ROUGE_KEY in local_eval_results:
+                metrics[TEACHER_FORCED_ROUGE_KEY] = float(
+                    local_eval_results[TEACHER_FORCED_ROUGE_KEY]
+                )
+            elif f"eval_{TEACHER_FORCED_ROUGE_KEY}" in local_eval_results:
+                metrics[TEACHER_FORCED_ROUGE_KEY] = float(
+                    local_eval_results[f"eval_{TEACHER_FORCED_ROUGE_KEY}"]
+                )
+
+            gen_score = float(generation_metrics[GENERATION_ROUGE_KEY])
+            metrics[GENERATION_ROUGE_KEY] = gen_score
+            metrics["val_generation_rougeL"] = gen_score
+            metrics["local_pre_aggregation_val_generation_rougeL"] = gen_score
+            # Compatibility key for EarlyStoppingManager; labelled as local val generation.
+            metrics["eval_rougeL"] = gen_score
+            metrics["generation_config"] = generation_metrics.get("generation_config")
 
             # Add carbon and rank information.
             # current_rank_type = rank used for the returned update this round.
-            # initial_config_rank_type comes from startup config summary only.
             if self.client_config:
                 if self.carbon_aware_enabled:
                     current_rank_type = self.api_client.rank_manager.state.current_rank_assignments.get(
@@ -408,7 +487,6 @@ class LoRAClient(NumPyClient):
                     emissions_result=emissions_result,
                 )
                 metrics.update(summary)
-                # Guard against any future summary key collision
                 metrics["current_rank_type"] = current_rank_type
 
             updated_parameters = get_parameters(self.model)
@@ -420,15 +498,14 @@ class LoRAClient(NumPyClient):
             raise
     
     def evaluate(self, parameters: NDArrays, config: Dict[str, Scalar]) -> Tuple[float, int, Dict]:
-        """Evaluate model on local dataset."""
-        print(f"Client: Client {self.client_id}: Evaluating on local dataset")
+        """Final evaluation on the held-out local test split only."""
+        print(f"Client: Client {self.client_id}: Evaluating on local TEST dataset")
 
         # Ensure model exists
         if self.model is None:
             if self.carbon_aware_enabled:
                 raise RuntimeError(f"Client {self.client_id}: Model not initialized in carbon-aware mode")
             else:
-                # Traditional mode - create model with server configuration
                 server_lora_config = None
                 if "client_lora_configs_json" in config:
                     client_lora_configs = json.loads(config["client_lora_configs_json"])
@@ -437,19 +514,17 @@ class LoRAClient(NumPyClient):
                 
                 self._create_model_with_server_config(server_lora_config)
 
-        # Set parameters
         if len(parameters) > 0:
             set_parameters(self.model, parameters)
             self._cleanup_memory()
-        
-        # Configure evaluation arguments
+
         eval_args = transformers.TrainingArguments(
             per_device_eval_batch_size=self.train_cfg.training_arguments.per_device_train_batch_size,
             output_dir=f"./results/eval_client_{self.client_id}",
             report_to="none",
         )
 
-        # Create evaluator
+        # Loss on test split; generation ROUGE is the primary quality metric.
         evaluator = transformers.Trainer(
             model=self.model,
             args=eval_args,
@@ -463,19 +538,30 @@ class LoRAClient(NumPyClient):
             compute_metrics=self.compute_metrics,
         )
 
-        # Run evaluation
         results = evaluator.evaluate()
+        generation_metrics = self._run_generation_eval(self.test_dataset, split="test")
 
-        # Clean up
         del evaluator
         self.model.zero_grad()
         self._cleanup_memory()
 
-        # Add current mode information
+        test_n = len(self.test_dataset)
+        results["eval_scope"] = METRIC_SCOPE_LOCAL_PRE_AGG
+        results["eval_split"] = "test"
+        results["test_num_examples"] = int(test_n)
+        results["eval_num_examples"] = int(test_n)
+        if TEACHER_FORCED_ROUGE_KEY in results:
+            pass
+        elif f"eval_{TEACHER_FORCED_ROUGE_KEY}" in results:
+            results[TEACHER_FORCED_ROUGE_KEY] = results[f"eval_{TEACHER_FORCED_ROUGE_KEY}"]
+        gen_score = float(generation_metrics[GENERATION_ROUGE_KEY])
+        results[GENERATION_ROUGE_KEY] = gen_score
+        results["eval_rougeL"] = gen_score
+        results["generation_config"] = generation_metrics.get("generation_config")
         if self.client_config:
             results["mode"] = "carbon_aware" if self.carbon_aware_enabled else "traditional"
 
-        return float(results["eval_loss"]), len(self.test_dataset), results
+        return float(results["eval_loss"]), test_n, results
 
 
 def client_fn(context: Context) -> LoRAClient:

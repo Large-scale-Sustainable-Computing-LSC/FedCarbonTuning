@@ -1,7 +1,6 @@
 import math
 import torch
 from omegaconf import DictConfig
-from collections import OrderedDict
 from typing import Dict, List, Optional, Union
 import random
 import numpy as np
@@ -11,7 +10,6 @@ from peft import (
     LoraConfig,
     get_peft_model,
     get_peft_model_state_dict,
-    set_peft_model_state_dict,
 )
 from peft.utils import prepare_model_for_kbit_training
 from transformers import AutoModelForCausalLM, BitsAndBytesConfig
@@ -311,113 +309,63 @@ def get_local_model(
     return model
 
 
-def modify_lora_layers(model, rank_pattern: Dict[str, int], lora_alpha: int = 16, lora_dropout: float = 0.05) -> None:
-    """Modify LoRA adapter configurations for heterogeneous ranks.
-    
-    This function updates the ranks of existing LoRA adapters in a model without
-    recreating the entire model, which is more efficient for federated learning
-    where only parameters are exchanged between rounds.
-    
-    Args:
-        model: The PEFT model to modify
-        rank_pattern: Dictionary mapping layer names to ranks
-        lora_alpha: LoRA alpha parameter (default: 16)
-        lora_dropout: Dropout probability for LoRA layers (default: 0.05)
+def modify_lora_layers(
+    model,
+    rank_pattern: Dict[str, int],
+    lora_alpha: int = 16,
+    lora_dropout: float = 0.05,
+) -> Dict:
+    """Adapt LoRA ranks in-place via PEFT ``update_layer``.
+
+    PEFT replaces ``lora_A`` / ``lora_B`` modules; prior weights are not kept.
+    Raises ``AdapterTransferError`` if the requested ranks are not applied.
     """
+    from flowertune_flexlora.adapter_transfer import adapt_lora_ranks
+
     if rank_pattern is None:
-        # For homogeneous strategy, no rank pattern modification needed
-        return
-        
-    adapter_name = "default"  # Default adapter name in PEFT
-    
-    for name, module in model.named_modules():
-        for key, r in rank_pattern.items():
-            if key in name and hasattr(module, "update_layer"):
-                # Use r as alpha if lora_alpha is 0, else use lora_alpha
-                alpha = r if lora_alpha == 0 else lora_alpha
-                
-                # Update the layer with new rank
-                module.update_layer(
-                    adapter_name, 
-                    r, 
-                    alpha, 
-                    lora_dropout, 
-                    init_lora_weights=False,
-                    use_rslora=False
+        return {"adapted_modules": [], "weights_replaced": False, "verified_ranks": {}}
+
+    alpha = lora_alpha
+    # Preserve historical "alpha == 0 means use r" behaviour for callers.
+    if lora_alpha == 0:
+        # Per-layer alpha=r is handled inside adapt by passing each rank when
+        # patterns are homogeneous; for mixed ranks use max(r) only if alpha!=0.
+        # When alpha is 0, apply each module with alpha=r via repeated calls.
+        reports = []
+        for key, rank in rank_pattern.items():
+            reports.append(
+                adapt_lora_ranks(
+                    model,
+                    {key: int(rank)},
+                    lora_alpha=int(rank),
+                    lora_dropout=lora_dropout,
                 )
+            )
+        merged = {
+            "adapted_modules": [m for r in reports for m in r["adapted_modules"]],
+            "weights_replaced": True,
+            "verified_ranks": {k: v for r in reports for k, v in r["verified_ranks"].items()},
+            "note": reports[-1]["note"] if reports else "",
+        }
+        return merged
+
+    return adapt_lora_ranks(
+        model,
+        rank_pattern,
+        lora_alpha=int(alpha),
+        lora_dropout=lora_dropout,
+    )
 
 
-def set_parameters(model, parameters: NDArrays) -> None:
-    """Set model parameters from list of NumPy arrays, handling different LoRA ranks.
+def set_parameters(model, parameters: NDArrays) -> Dict:
+    """Set model parameters from NumPy arrays with explicit rank-transfer semantics.
 
-    Args:
-        model: Model to update
-        parameters: List of parameters as NumPy arrays
+    Rank reduction truncates factors and does **not** preserve the full update.
+    Rank expansion zero-pads new directions. Returns a transfer report.
     """
-    # Get current model's state dict keys and shapes
-    model_state_dict = get_peft_model_state_dict(model)
-    peft_state_dict_keys = model_state_dict.keys()
+    from flowertune_flexlora.adapter_transfer import set_parameters_with_transfer_report
 
-    # Create an empty state dict to hold adapted parameters
-    new_state_dict = OrderedDict()
-
-    # Go through model's parameters and adapt incoming parameters to match
-    for i, (key, param) in enumerate(zip(peft_state_dict_keys, model_state_dict.values())):
-        if i >= len(parameters):
-            # Skip if we don't have parameters for this key
-            continue
-
-        # Get current parameter shape and incoming parameter
-        current_shape = param.shape
-        incoming_param = torch.tensor(parameters[i])
-        incoming_shape = incoming_param.shape
-
-        # Check if shapes match
-        if current_shape == incoming_shape:
-            # Shapes match, use parameter as is
-            new_state_dict[key] = incoming_param
-        else:
-            # Shapes don't match, need to adapt
-            if 'lora_A' in key:
-                # Handle A matrix (rank x input_dim)
-                rank_current, input_dim = current_shape
-                rank_incoming, input_dim_incoming = incoming_shape
-
-                # Ensure input dimensions match
-                if input_dim != input_dim_incoming:
-                    raise ValueError(f"Input dimensions don't match for {key}: {input_dim} vs {input_dim_incoming}")
-
-                # Create adapted parameter by taking subset or padding with zeros
-                adapted_param = torch.zeros(current_shape, dtype=incoming_param.dtype)
-                min_rank = min(rank_current, rank_incoming)
-                adapted_param[:min_rank, :] = incoming_param[:min_rank, :]
-                new_state_dict[key] = adapted_param
-
-            elif 'lora_B' in key:
-                # Handle B matrix (output_dim x rank)
-                output_dim, rank_current = current_shape
-                output_dim_incoming, rank_incoming = incoming_shape
-
-                # Ensure output dimensions match
-                if output_dim != output_dim_incoming:
-                    raise ValueError(f"Output dimensions don't match for {key}: {output_dim} vs {output_dim_incoming}")
-
-                # Create adapted parameter by taking subset or padding with zeros
-                adapted_param = torch.zeros(current_shape, dtype=incoming_param.dtype)
-                min_rank = min(rank_current, rank_incoming)
-                adapted_param[:, :min_rank] = incoming_param[:, :min_rank]
-                new_state_dict[key] = adapted_param
-
-            else:
-                # For other parameters (not LoRA A or B), try direct assignment
-                # This might still fail if shapes are incompatible
-                try:
-                    new_state_dict[key] = incoming_param
-                except Exception as e:
-                    print(f"Warning: Could not set parameter {key}: {e}")
-
-    # Set the adapted parameters
-    set_peft_model_state_dict(model, new_state_dict)
+    return set_parameters_with_transfer_report(model, parameters)
 
 
 def get_parameters(model) -> NDArrays:

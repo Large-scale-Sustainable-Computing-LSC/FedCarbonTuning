@@ -25,11 +25,15 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 
 | Item | Value |
 |------|-------|
-| Current milestone | **M1A — corrective runtime foundations (reactive)** |
-| Review status | **Pending review** (correction checkpoint after first review findings) |
-| Implementation branch | `fix/m1a-runtime-foundation` |
+| Current milestone | **M1B — trustworthy evaluation and adapter-transfer validation** |
+| Review status | **Pending review** (implementation checkpoint) |
+| Implementation branch | `fix/m1b-evaluation-and-transfer` |
 | Do not merge to `main` until review acceptance | Yes |
-| M1B | **Not started** |
+| M1A | **Accepted for runtime foundations only** (`cfe2e4ea56a0c8a796bc97321240c91d0ff72d75`) |
+
+### Document conflict resolved by this update
+
+Prior text said “Do not begin M1B until [M1A] accepted” and listed M1B only as asset recovery. Authorised continuation accepts M1A for **runtime foundations only** and defines **M1B** as evaluation + adapter-transfer work (this branch). Asset recovery remains a separate blocker for historical reproduction, not a substitute for M1B’s evaluation scope.
 
 ---
 
@@ -40,75 +44,73 @@ Out of scope for incomplete milestones: claiming paper-ready emission or ROUGE r
 | Original recovered baseline | `bf0618d606d88de50bca6da6e2f40a0d65218b98` | Jiang application code + license merge |
 | M0 documentation checkpoint | `a2bd703b57718f16c0a61fffecaecaf64f0b974a` | Public audit/docs on `audit/reproduction-baseline` |
 | M1A first checkpoint | `16984fd025404b8da5c5939100176e0d8ed869fb` | Initial runtime foundations |
+| M1A correction / accepted runtime foundations | `cfe2e4ea56a0c8a796bc97321240c91d0ff72d75` | Review corrections; **M1B start point** |
 | Local baseline tag | `recovered-baseline-bf0618d` | Points at `bf0618d` |
+
+**Outstanding (separate from M1B):** M1A trailer cleanup on `16984fd` (remove automatic Cursor `Co-authored-by`) via the previously authorised force-with-lease procedure only. Do not fold that rewrite into M1B commits.
 
 ---
 
-## Completed implementation (M1A)
+## Completed implementation (M1A — accepted, runtime foundations only)
 
 Runtime foundation corrections for the **reactive** path only:
 
 - Stable Flower client identity (`partition-id` / explicit `client-id`; no PID-modulo)
 - Injectable timezone-aware UTC clock (`wall` / `fixed`) with date-aware hour boundaries
-- Shared **experiment timestamp** across config / rank / emissions lookups (client clock; wall by default for live ops)
-- Fixed-power emission estimate accounting (`fixed_power_estimate`, default 100 W) with finite/nonnegative validation and exception cleanup
+- Shared **experiment timestamp** across config / rank / emissions lookups
+- Fixed-power emission estimate accounting with finite/nonnegative validation
 - Trace/API validation without silent future fill; transactional client activation
-- CPU-compatible `padded_factor_avg`; `flexlora` retained as deprecated alias for the **same** method
-- Seeding helpers for Python / NumPy / Torch / rank sampling / dataset shuffle (no full-determinism claim)
-- Round metrics: `current_rank_type` is the rank used for the returned update; startup CI labelled with timestamp/meaning
+- CPU-compatible `padded_factor_avg`; `flexlora` deprecated alias for the **same** method
+- Seeding helpers; round metrics report the rank used for the returned update
 
-**Not implemented in M1A:** forecasting, deferral, fixed absolute thresholds, thesis virtual-time scheduler, generation evaluation, rank-transition redesign, checkpoint restoration.
+**Still unvalidated after M1A acceptance:** historical reproduction, real Flower simulation, and GPU training. Helper/unit tests and import checks are not substitutes for those.
 
 ---
 
-## Review findings and corrections (post-`16984fd`)
+## Completed implementation (M1B checkpoint)
 
-| Finding | Correction |
-|---------|------------|
-| `flwr<1.20` vs tested **1.32.1** | Declared `flwr>=1.32.0,<2` (floor matches validated helper stack; `<2` allows 1.x). Isolated install from `pyproject` resolved **1.45.0**; `pip check` clean; `client_app`/`server_app` imported without model downloads. |
-| Config used API manager wall clock independently | `GET /client/{id}/config?timestamp=` + `ConfigAPIClient.get_client_config` passes client `experiment_timestamp()`; ranks/emissions use the same helper. |
-| `create_client_summary` overwrote round rank | Summary exposes `initial_config_rank_type` + labelled config CI only; client sets `current_rank_type` for the returned update. |
-| Identity accepted fractional/bool/conflicting aliases | Strict integer parsing; reject bool/fractional/conflicts; `num-partitions` checked on explicit identity paths. |
-| Accounting weak on non-finite inputs / stale success | `require_finite_nonnegative`; intensity-lookup failures clear `last_result`. |
+Trustworthy evaluation + adapter transfer (see `docs/plan/m1b-evaluation-and-transfer.md`):
 
-Evidence: helper tests **47 passed** in `.venv-m1a` (flwr **1.32.1**, Python **3.13.2**) and again in isolated `.venv-m1a-review-deps` (flwr **1.45.0**, Python **3.14.3**).
+- Prompt-only generation ROUGE (`generation_rougeL`) with explicit `GenerationEvalConfig`
+- References kept out of generation inputs; only continuation tokens decoded/scored
+- Recovered teacher-forced argmax metric retained as `teacher_forced_argmax_rougeL` only
+- Validation used for local early-stop / selection signals; test reserved for final client evaluate
+- Explicit `evaluate_global_adapter` path; averaged local scores labelled `local_pre_aggregation_average`
+- Metric weighting skips missing keys; uses `eval_num_examples` / train counts appropriately
+- Adapter inspect / save-load / same-rank round trip / heterogeneous truncate-or-pad transfer
+- PEFT `update_layer` documented as **weight-replacing**; adaptation failure fails the round
+- Rank truncation explicitly does **not** preserve the full LoRA update
+- Relative-rank policy and `padded_factor_avg` mathematics preserved
 
-### Validation categories (do not conflate)
+**Not implemented in M1B:** forecasting, deferral, fixed absolute thresholds, thesis virtual-time scheduler, thesis reproduction, FM-weight training runs.
+
+---
+
+## Validation categories (do not conflate)
 
 | Category | Status |
 |----------|--------|
-| Helper / unit tests (`tests/`) | **Passed** (47) |
-| Application imports (no model download) | **Passed** in isolated env |
-| API-client integration (ASGI TestClient + request params) | **Passed** (`test_api_client_timestamp.py`) |
+| Helper / unit tests (`tests/`) | **Passed** (61) on M1B checkpoint stack |
+| Application imports (no model download) | **Not re-run** as a separate isolated install in M1B; M1A evidence retained |
+| API-client integration (ASGI TestClient) | **Passed** (existing M1A tests still green) |
 | Real Flower simulation (SuperNode / FM train) | **Not run** |
 | Historical reproduction / GPU paper-comparable stack | **Incomplete** — marked incomplete |
 
 ---
 
-## Executed validation (M1A correction checkpoint)
+## Executed validation (M1B checkpoint)
 
-### A. Helper-test stack (`.venv-m1a`)
-
-| Item | Record |
-|------|--------|
-| Command | `python -m pytest tests -q` |
-| Environment | Python **3.13.2**; torch **2.15.0+cpu**; flwr **1.32.1**; peft **0.22.0**; fastapi **0.165.1**; pytest **9.2.0**; CUDA **False** |
-| Result | **47 passed** |
-| Fixtures | Labelled synthetic inputs under `tests/fixtures/` only |
-
-### B. Isolated dependency install (`.venv-m1a-review-deps`)
+### Helper-test stack (`.venv-m1a`)
 
 | Item | Record |
 |------|--------|
-| Commands | `python -m venv .venv-m1a-review-deps`; `pip install -U pip`; `pip install -e ".[dev]"`; `pip check`; import `flowertune_flexlora.client_app` / `server_app`; `pytest tests -q` |
-| Resolved | Python **3.14.3**; flwr **1.45.0**; torch **2.15.0+cpu**; fastapi **0.138.2**; peft **0.22.0**; CUDA **False** |
-| `pip check` | No broken requirements |
-| Imports | `client_app` / `server_app` OK (no HF downloads) |
-| Tests | **47 passed** |
-| Failures | None for the above |
-| Remaining limitations | Does not exercise live Flower simulation, GPU training, real Electricity Maps / Natural Instructions artifacts, or thesis virtual-time; bitsandbytes stays optional (`[cuda]`) |
+| Commands | `python -m pip install "evaluate>=0.4.0" "rouge_score>=0.1.2" "datasets>=2.14.0"`; `python -m pytest tests -q` |
+| Environment | Python **3.13.2**; torch **2.15.0+cpu**; flwr **1.32.1**; peft **0.22.0**; transformers **5.26.0**; evaluate **0.4.6**; pytest **9.2.0**; CUDA **False** |
+| Result | **61 passed** |
+| Fixtures | Synthetic labelled inputs under `tests/fixtures/` plus tiny locally constructed Llama+LoRA in `tests/tiny_causal.py` |
+| Skipped integrations | Live Flower simulation; GPU training; HF foundation-model downloads; original `config/` / Natural Instructions / Electricity Maps assets; thesis virtual-time |
 
-Unit tests **do not** validate a full training environment or historical experiment reproduction. See `docs/plan/m1a-test-matrix.md` and `docs/plan/m1a-environment.md`.
+Unit tests **do not** validate a full training environment or historical experiment reproduction.
 
 ---
 
@@ -118,20 +120,22 @@ Unit tests **do not** validate a full training environment or historical experim
 |---------|--------|
 | Original Jiang experiment `config/` traces + client JSON partitions | Blocks reactive historical reproduction |
 | Max Luttikhuizen thesis **source code**, traces, decision/metrics logs, checkpoints | Blocks thesis virtual-time reproduction (**primary thesis blocker**) |
-| Generation-based evaluation + global eval path | Blocks metric protocol alignment with generation-oriented write-ups |
 | Full pinned training stack on paper-comparable GPU | Blocks paper-comparable runtime claims |
+| Held-out global eval corpus wired into live server rounds | Global eval **API** exists; production server loop still needs explicit held-out artifacts to call it |
 
 ---
 
-## Next permitted step (after M1A review)
+## Next permitted step (after M1B review)
 
-**Do not start automatically.** Pending review acceptance of this correction checkpoint. **Do not begin M1B** until accepted.
+**Do not start automatically.** Pending review acceptance of this checkpoint. **Do not merge to `main`.**
 
 Candidate next increments (separately reviewed):
 
-1. **M1B / asset recovery** — obtain legitimate reactive `config/` artifacts (checksummed) without fabricating data.  
-2. **M1-T** — only if thesis source revision is recovered.  
-3. **M1-C design** — corrected experiment cards (causal forecasts, pre-period thresholds, predicted vs realised CI).
+1. Wire server-round optional global held-out evaluation once legitimate artifacts exist.  
+2. Asset recovery — legitimate reactive `config/` artifacts (checksummed) without fabricating data.  
+3. M1A trailer cleanup (authorised force-with-lease only; preserve correction commits).  
+4. **M1-T** — only if thesis source revision is recovered.  
+5. **M1-C design** — corrected experiment cards (causal forecasts, pre-period thresholds, predicted vs realised CI).
 
 ### Acceptance criteria for the *next* implementation PR (illustrative)
 

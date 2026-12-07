@@ -80,6 +80,21 @@ def test_incompatible_dimensions():
         )
 
 
+def test_weighted_average_skips_missing_metrics():
+    from flowertune_flexlora.aggregation import weighted_average
+
+    out = weighted_average(
+        [
+            (50, {"train_loss": 1.0, "generation_rougeL": 0.4, "eval_num_examples": 2}),
+            (50, {"train_loss": 3.0, "eval_num_examples": 2}),  # missing generation
+        ]
+    )
+    assert out["train_loss"] == pytest.approx(2.0)
+    assert out["generation_rougeL"] == pytest.approx(0.4)
+    assert out["metrics_scope"] == "local_pre_aggregation_average"
+    assert "eval_rougeL" not in out
+
+
 def test_flexlora_alias_same_method_not_redirected():
     assert resolve_aggregation_method("flexlora") == "padded_factor_avg"
     a = np.ones((2, 2), dtype=np.float32)

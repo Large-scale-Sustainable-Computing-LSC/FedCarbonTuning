@@ -21,7 +21,7 @@ from api.api_client_integration import (
 from flowertune_flexlora.models import (
     generate_client_lora_configs,
     get_global_model,
-    get_parameters
+    get_parameters,
 )
 from flowertune_flexlora.aggregation import (
     extract_param_info,
@@ -32,6 +32,8 @@ from flowertune_flexlora.aggregation import (
 )
 from flowertune_flexlora.reproducibility import resolve_seed, seed_all
 from flowertune_flexlora.time_clock import build_clock_from_config
+from flowertune_flexlora.evaluation import GENERATION_ROUGE_KEY
+# Global adapter evaluation entry point: flowertune_flexlora.evaluation.evaluate_global_adapter
 
 
 class EarlyStoppingManager:
@@ -51,11 +53,21 @@ class EarlyStoppingManager:
             print("Server: Early stopping disabled")
     
     def check_stopping(self, current_round: int, metrics: Dict[str, Scalar]) -> bool:
-        """Check if early stopping criteria are met."""
+        """Check early stopping using local validation generation scores.
+
+        Uses averaged **local pre-aggregation** validation generation ROUGE when
+        present. This is intentionally **not** global-adapter performance.
+        """
         if not self.enabled:
             return False
-        
-        current_rouge_l = metrics.get("eval_rougeL", 0.0)
+
+        current_rouge_l = metrics.get(
+            "local_pre_aggregation_val_generation_rougeL",
+            metrics.get(
+                "val_generation_rougeL",
+                metrics.get(GENERATION_ROUGE_KEY, metrics.get("eval_rougeL", 0.0)),
+            ),
+        )
         
         if current_rouge_l > self.best_rouge_l:
             self.best_rouge_l = current_rouge_l
